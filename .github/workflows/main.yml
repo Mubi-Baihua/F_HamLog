@@ -40,7 +40,7 @@ on:
       commit_artifacts:
         description: '是否把安装包提交回运行分支（false = 只发 Release，不动 git）'
         required: false
-        default: 'true'
+        default: 'false'
       upload_debug_artifact:
         description: '是否额外上传 main.dist 构建产物（调试用，会明显变慢）'
         required: false
