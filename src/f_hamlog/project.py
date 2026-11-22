@@ -4586,6 +4586,19 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         断开同步连接、发 QUIT；若本机是服务端，则一并停掉内嵌服务端。
         否则窗口关掉后连接仍然活着，之后服务端结束时会向已关闭的窗口误弹「连接断开」。
         """
+        # 多人日志管理窗口是无 parent 的独立顶层窗口，项目窗口关闭时 Qt 不会连带销毁它；
+        # 不主动收掉就会残留一个孤儿窗口，其 1.5 s 定时器还在反复刷新已关闭的项目窗口。
+        mp = getattr(window, '_mp_dialog', None)
+        if _qt_alive(mp):
+            try:
+                for _t in mp.findChildren(QTimer):
+                    _t.stop()
+                mp.close()
+                mp.deleteLater()
+            except Exception:
+                pass
+        window._mp_dialog = None
+
         srv = getattr(window, '_server', None)
         if window._remote is not None or srv is not None:
             _detach_remote()
@@ -4759,14 +4772,17 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
                 except Exception:
                     pass
             return
-        dlg = QDialog(window)
+        # 独立顶层窗口：不设 parent。带 parent 时 Qt 会在父窗口最小化/隐藏时把子窗口一起藏掉，
+        # 表现为「多人日志页依附在项目窗口上」；无 parent 后有独立任务栏按钮，可正常单独最小化。
+        # 代价是 Qt 不再随项目窗口自动销毁它，故项目窗口关闭时须主动收掉（见 _on_window_close）。
+        dlg = QDialog()
         dlg.setWindowTitle('多人日志管理')
         # 窗口比初版加宽、加高：服务端信息里的「局域网地址 / 密钥指纹」在 470 宽时容易被折行，
         # 「已连接的设备」列表也只有几行可见；放宽后分组信息与在线用户列表都能完整展示。
         dlg.resize(640, 640)
         # 标准可最小化窗口（非模态，可最小化到任务栏）
         dlg.setWindowModality(Qt.NonModal)
-        dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowMinMaxButtonsHint)
+        dlg.setWindowFlags(dlg.windowFlags() | Qt.Window | Qt.WindowMinMaxButtonsHint)
         window._mp_dialog = dlg
         layout = QVBoxLayout(dlg)
 
