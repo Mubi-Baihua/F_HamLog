@@ -1158,9 +1158,13 @@ class CheckColumnDelegate(QStyledItemDelegate):
     # 与旧 QCheckBox 的 setFixedSize(25, 20) 保持一致，仅取指示器部分居中绘制
     BOX_W, BOX_H = 25, 20
 
-    def __init__(self, parent=None, on_toggle=None):
+    def __init__(self, parent=None, on_toggle=None, on_range=None):
         super().__init__(parent)
         self._on_toggle = on_toggle
+        self._on_range = on_range
+        # 上一次「普通单击」勾选的行号：Shift+单击时以它作区间起点。
+        # 不用 table.currentRow()——Shift+按下那一下视图已经把当前格挪到终点，起点就丢了。
+        self._anchor = None
 
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)
@@ -1179,12 +1183,24 @@ class CheckColumnDelegate(QStyledItemDelegate):
         cb_opt.state = state
         QApplication.style().drawPrimitive(QStyle.PE_IndicatorCheckBox, cb_opt, painter)
 
+    def reset_anchor(self):
+        """表格重建 / 记录被删除后清掉起点，免得 Shift+单击跨到一段不相干的行。"""
+        self._anchor = None
+
     def editorEvent(self, event, model, option, index):
-        # 单击（鼠标左键抬起在单元格内）即切换勾选，与原生 QCheckBox 手感一致
+        # 单击（鼠标左键抬起在单元格内）即切换勾选，与原生 QCheckBox 手感一致。
         if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
             checked = bool(index.data(_CHECK_ROLE) or False)
+            # 按住 Shift：把「上次点的那一行 → 这一行」整段都变成这一格点完之后的状态
+            # （这一格原来是未勾选 → 整段勾选；原来是勾选 → 整段取消）。
+            if (event.modifiers() & Qt.ShiftModifier) and self._on_range is not None \
+                    and self._anchor is not None and 0 <= self._anchor < index.model().rowCount():
+                lo, hi = sorted((self._anchor, index.row()))
+                self._on_range(lo, hi, not checked)
+                return True
             if self._on_toggle is not None:
                 self._on_toggle(index.row(), not checked)
+            self._anchor = index.row()
             return True
         return super().editorEvent(event, model, option, index)
 
@@ -1226,6 +1242,9 @@ class MoreButtonDelegate(QStyledItemDelegate):
 
     def editorEvent(self, event, model, option, index):
         if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+            # 按住 Shift 是「扩大选择范围」→ 不要顺手把这个按钮点下去
+            if event.modifiers() & Qt.ShiftModifier:
+                return super().editorEvent(event, model, option, index)
             if self._btn_rect(option.rect).contains(event.pos()):
                 if self._click_cb is not None:
                     self._click_cb(index.row())
@@ -2008,6 +2027,29 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             if it is not None:
                 it.setData(_CHECK_ROLE, bool(checked))
 
+    def _tbl_check_range(lo, hi, checked):
+        """Shift+单击「选择」列：把 lo..hi 整段设成同一状态（勾选 / 取消勾选）。"""
+        if table is None:
+            return
+        hi = min(hi, table.rowCount() - 1)
+        lo = max(0, lo)
+        if hi < lo:
+            return
+        rows = range(lo, hi + 1)
+        if checked:
+            _checked_rows.update(rows)
+        else:
+            _checked_rows.difference_update(rows)
+        _sync_check_items(table, rows, checked)
+
+    def _reset_check_anchor():
+        """删行 / 就地重建后清掉 Shift 区间起点：行号整体挪位了，留着会勾错一段。"""
+        if table is None:
+            return
+        d = table.itemDelegateForColumn(0)
+        if isinstance(d, CheckColumnDelegate):
+            d.reset_anchor()
+
     # ---------- 撤销 / 重做 / 复制 / 粘贴 ----------
     # 撤销栈按「步数 + 总记录数」双重限流：大项目里一步快照就是几 MB，
     # 只按 300 步限流会吃掉几个 GB 内存（5 万条 × 300 步 ≈ 3.6 GB），
@@ -2161,11 +2203,12 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         widths.append(_MORE_COL_WIDTH)
         return headers, fields, widths
 
-    def _new_table(rows, parent=None, on_toggle=None):
+    def _new_table(rows, parent=None, on_toggle=None, on_range=None):
         """按统一列定义创建一个已配好列宽/委托的表格（主表与搜索结果表共用）。
 
         on_toggle(row, checked)：勾选单元格被点击时的回调。主表用 _tbl_check_toggle
         （同步 _checked_rows）；搜索结果窗口传入自己的处理函数（同步到主表）。
+        on_range(lo, hi, checked)：Shift+单击勾选列时一次性处理整段区间（同主表 _tbl_check_range）。
 
         关键性能点：先冻结刷新、批量填充、最后统一解冻，避免每 setItem 都触发重绘。
         UI 与旧实现保持一致：不使用 stretchLastSection，每列都显式设宽（含末列），
@@ -2189,7 +2232,10 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         # 勾选列与「更多」列用委托绘制，避免上万行各建真实控件
         if on_toggle is None:
             on_toggle = _tbl_check_toggle
-        tbl.setItemDelegateForColumn(0, CheckColumnDelegate(tbl, on_toggle=on_toggle))
+        if on_range is None:
+            on_range = _tbl_check_range
+        tbl.setItemDelegateForColumn(0, CheckColumnDelegate(tbl, on_toggle=on_toggle,
+                                                            on_range=on_range))
         tbl.setItemDelegateForColumn(len(headers) - 1, MoreButtonDelegate(tbl))
         return tbl
 
@@ -2440,6 +2486,9 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             table_others.setColumnWidth(0, 100)  # 设置第1列宽度为100
             table_others.setColumnWidth(1, 250)
             table_others.setHorizontalHeaderLabels(["项目", "内容"])
+            # 选中一格（按住 Shift 连续选），与主页表格一致
+            table_others.setSelectionBehavior(QAbstractItemView.SelectItems)
+            table_others.setSelectionMode(QAbstractItemView.ExtendedSelection)
 
             for row, (key, label, _req, _main, _is_custom) in enumerate(entries):
                 item = QTableWidgetItem(label)
@@ -2501,6 +2550,9 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         table_others.setColumnWidth(0, 100)  # 设置第1列宽度为100
         table_others.setColumnWidth(1, 250)
         table_others.setHorizontalHeaderLabels(["项目", "内容"])
+        # 选中一格（按住 Shift 连续选），与主页表格一致
+        table_others.setSelectionBehavior(QAbstractItemView.SelectItems)
+        table_others.setSelectionMode(QAbstractItemView.ExtendedSelection)
 
         for row, (key, label, _req, _main, _is_custom) in enumerate(entries):
             item = QTableWidgetItem(label)
@@ -2562,6 +2614,7 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             project_others_window.close()
             if table_remove_rows([index]):
                 # 删除不改变其余行的先后顺序 → 就地 removeRow，不必整表重建
+                _reset_check_anchor()
                 save(message=False)
                 _refresh_title()
             else:
@@ -3439,6 +3492,7 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         _checked_rows.clear()
         if table_remove_rows(checked_rows):
             # 少量删除：就地 removeRow（不重建整表），随后照常落盘
+            _reset_check_anchor()
             save(message=False)
             _refresh_title()
         else:
@@ -3536,7 +3590,8 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
 
     input_HAM_tolls_action = QAction('从 旧版 HAM个人工具 导入日志', window)
     input_HAM_tolls_action.triggered.connect(lambda: input_HAM_tolls_())
-    import_menu.addAction(input_HAM_tolls_action)
+    # 暂时隐藏：入口先不放进菜单（功能与 i18n 词条都保留，恢复时把这行解注释即可）
+    # import_menu.addAction(input_HAM_tolls_action)
 
     import_menu.addSeparator()
 
@@ -3825,7 +3880,8 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         _imp_menu.addAction(_imp_fhl)
         _imp_ham = QAction('从 旧版 HAM个人工具 导入日志', research_window)
         _imp_ham.triggered.connect(lambda: input_HAM_tolls_())
-        _imp_menu.addAction(_imp_ham)
+        # 暂时隐藏：与主窗口「导入/导出」保持一致（恢复时把这行解注释）
+        # _imp_menu.addAction(_imp_ham)
         _imp_menu.addSeparator()
         _exp_adi = QAction('导出ADI文件', research_window)
         _exp_adi.triggered.connect(_export_search_adi)
@@ -3860,6 +3916,27 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             """搜索结果窗口勾选被点击：更新集合/item，并同步到主表对应行。"""
             _sr_set_row(row, checked)
 
+        def _sr_range(lo, hi, checked):
+            """Shift+单击「选择」列：整段设成同一状态，并同步到主表对应行。"""
+            if table_r is None:
+                return
+            hi = min(hi, table_r.rowCount() - 1)
+            lo = max(0, lo)
+            if hi < lo:
+                return
+            prev_r = table_r.updatesEnabled()
+            prev_m = table.updatesEnabled() if table is not None else False
+            table_r.setUpdatesEnabled(False)
+            if table is not None:
+                table.setUpdatesEnabled(False)
+            try:
+                for r in range(lo, hi + 1):
+                    _sr_set_row(r, checked)
+            finally:
+                table_r.setUpdatesEnabled(prev_r)
+                if table is not None:
+                    table.setUpdatesEnabled(prev_m)
+
         def _search_more_cb(row):
             # 「更多」按搜索结果行号 → 映射回主 file 的原始索引
             project_others(matches[row][0])
@@ -3892,7 +3969,7 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             table.clearSelection()
             table.setCurrentCell(orig, 0)
 
-        table_r = _new_table(len(matches), on_toggle=_sr_toggle)
+        table_r = _new_table(len(matches), on_toggle=_sr_toggle, on_range=_sr_range)
         # 搜索结果表在主表列定义之后追加一列「定位到此条」（仅搜索结果窗口有），
         # 故需在创建后覆盖表头与列宽，并给该列挂上定位委托。
         # 列定义取 _main_cols()：主表可能因为「在主页显示」的自定义字段而多出若干列。

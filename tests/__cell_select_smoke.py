@@ -82,6 +82,44 @@ api = win._perf_api
 rows = api['get_selected_row_indexes']()
 ok('选中格能推导出该行', rows == [row], str(rows))
 
+# ---------------------------------------------------------------- Shift 整段勾选
+from f_hamlog.project import _CHECK_ROLE
+from PySide6.QtTest import QTest
+
+
+def click(r, c, mod=Qt.NoModifier):
+    """在表格上合成一次鼠标点击（先滚到可见，否则事件落在视口外）。
+
+    用 QTest.mouseClick 而不是裸 QMouseEvent：视图做 Shift 连选时读的是
+    QGuiApplication 的键盘状态，手搓事件不带这个状态，测出来永远只选一格。
+    """
+    table.scrollToItem(table.item(r, 0))
+    for _ in range(2):
+        app.processEvents()
+    QTest.mouseClick(table.viewport(), Qt.LeftButton, mod,
+                     table.visualRect(table.model().index(r, c)).center())
+    for _ in range(2):
+        app.processEvents()
+
+
+def checks():
+    return [r for r in range(table.rowCount())
+            if table.item(r, 0) is not None and table.item(r, 0).data(_CHECK_ROLE)]
+
+
+click(5, 0)
+ok('勾选列单击 → 只勾这一行', checks() == [5], str(checks()))
+click(9, 0, Qt.ShiftModifier)
+ok('勾选列 Shift+单击 → 整段勾上', checks() == [5, 6, 7, 8, 9], str(checks()))
+click(7, 0, Qt.ShiftModifier)
+ok('勾选列 Shift+单击已勾格 → 整段取消', checks() == [8, 9], str(checks()))
+before = checks()
+click(2, 3)
+click(6, 3, Qt.ShiftModifier)
+ok('数据列 Shift 连选不动勾选状态', checks() == before, str(checks()))
+sel_rows = sorted({i.row() for i in table.selectionModel().selectedIndexes()})
+ok('数据列 Shift 连选仍扩大选择', sel_rows == [2, 3, 4, 5, 6], str(sel_rows))
+
 shutil.copyfile(BAK, SETTINGS)
 os.remove(BAK)
 print(f"\n通过 {sum(PASS)} / {len(PASS)}")

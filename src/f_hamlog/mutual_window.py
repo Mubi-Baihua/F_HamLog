@@ -342,6 +342,7 @@ def main(parent_window, quick_log_callback=None, on_selection_change=None):
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
     # 选中一格而不是一整行（整行蓝条容易被当成「这一行已被选中/勾选」）
     table.setSelectionBehavior(QAbstractItemView.SelectItems)
+    table.setSelectionMode(QAbstractItemView.ExtendedSelection)   # 支持 Shift 连选
     table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
     # 第 1/2/6 列是本地时间（MM-DD HH:MM:SS），宽度需容纳秒；
     # 第 7 列「记录」与「卫星过境」窗口保持同宽（80）

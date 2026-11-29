@@ -82,6 +82,9 @@ class FrozenTableWidget(QTableWidget):
     def __init__(self, rows, cols, parent=None):
         super().__init__(rows, cols, parent)
         self._syncing = False
+        # 主表：选中一格（按住 Shift 连续选），与项目主窗口一致
+        self.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         # 冻结层：用 QTableView 共享主表 model，仅显示第 0 列
         self._frozen = QTableView(self)
         self._frozen.setModel(self.model())
@@ -92,6 +95,7 @@ class FrozenTableWidget(QTableWidget):
         self._frozen.setFocusPolicy(Qt.NoFocus)
         # 与主表一致：选中一格而不是一整行（冻结层只是第 0 列的镜像）
         self._frozen.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self._frozen.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self._apply_frozen_theme()
         self.viewport().stackUnder(self._frozen)
         self._frozen.raise_()

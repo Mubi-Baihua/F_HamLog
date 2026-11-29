@@ -559,6 +559,7 @@ class DictEditorDialog(QDialog):
             QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
             QAbstractItemView.AnyKeyPressed)
         self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)   # 支持 Shift 连选
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         tle_names = _load_local_tle_names()
@@ -1006,6 +1007,7 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
     # 选中一格而不是一整行：整行高亮容易和「已勾选/已记录」混淆
     table.setSelectionBehavior(QAbstractItemView.SelectItems)
+    table.setSelectionMode(QAbstractItemView.ExtendedSelection)   # 支持 Shift 连选
     table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
     table.setColumnWidth(0, 170)
     table.setColumnWidth(1, 140)  # 升起：MM-DD HH:MM:SS

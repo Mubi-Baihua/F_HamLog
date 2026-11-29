@@ -201,7 +201,7 @@ def ask_columns(columns, defaults, parent=None):
     tbl.setColumnWidth(0, 56)
     # 选中一个单元格而不是整行：整行蓝条会让人以为「这一行已被勾选」
     tbl.setSelectionBehavior(QAbstractItemView.SelectItems)
-    tbl.setSelectionMode(QAbstractItemView.ExtendedSelection)
+    tbl.setSelectionMode(QAbstractItemView.ExtendedSelection)     # 支持 Shift 连选
     tbl.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                         | QAbstractItemView.AnyKeyPressed)
 
