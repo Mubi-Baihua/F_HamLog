@@ -340,7 +340,8 @@ def main(parent_window, quick_log_callback=None, on_selection_change=None):
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-    table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    # 选中一格而不是一整行（整行蓝条容易被当成「这一行已被选中/勾选」）
+    table.setSelectionBehavior(QAbstractItemView.SelectItems)
     table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
     # 第 1/2/6 列是本地时间（MM-DD HH:MM:SS），宽度需容纳秒；
     # 第 7 列「记录」与「卫星过境」窗口保持同宽（80）
@@ -796,7 +797,9 @@ def main(parent_window, quick_log_callback=None, on_selection_change=None):
                 '表格里还没有可通联结果，请先「刷新星历」或调整预测时长。')
             return
         if not table.selectedIndexes():
-            table.selectRow(idx)
+            # SelectItems 下 selectRow() 不生效 → 定到该行首列（同时滚到可见处）
+            table.setCurrentCell(idx, 0)
+            table.scrollToItem(table.item(idx, 0))
         open_sky_row(idx)
 
     def open_sky_row(row_index):

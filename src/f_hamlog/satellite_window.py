@@ -558,7 +558,7 @@ class DictEditorDialog(QDialog):
         self.table.setEditTriggers(
             QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
             QAbstractItemView.AnyKeyPressed)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         tle_names = _load_local_tle_names()
@@ -636,7 +636,8 @@ class DictEditorDialog(QDialog):
         # 选中新行首列并进入编辑，方便直接输入
         last = self.table.rowCount() - 1
         if last >= 0:
-            self.table.selectRow(last)
+            # SelectItems 下 selectRow() 不生效 → 直接定到首列
+            self.table.setCurrentCell(last, 0)
             self.table.editItem(self.table.item(last, 0))
 
     def _del_row(self):
@@ -1003,7 +1004,8 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
         ['卫星', '升起(本地)', '落下(本地)', '最大仰角', '方位(升起→落下)',
          '时长', '记录', '视图', ''])
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-    table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    # 选中一格而不是一整行：整行高亮容易和「已勾选/已记录」混淆
+    table.setSelectionBehavior(QAbstractItemView.SelectItems)
     table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
     table.setColumnWidth(0, 170)
     table.setColumnWidth(1, 140)  # 升起：MM-DD HH:MM:SS
@@ -1637,7 +1639,9 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
                 '表格里还没有过境结果，请先「刷新星历」或调整预测时长。')
             return
         if not table.selectedIndexes():
-            table.selectRow(idx)
+            # SelectItems 下 selectRow() 不生效 → 定到该行首列（同时滚到可见处）
+            table.setCurrentCell(idx, 0)
+            table.scrollToItem(table.item(idx, 0))
         open_sky_row(idx)
 
     def log_row(row_index):

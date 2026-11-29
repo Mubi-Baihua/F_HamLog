@@ -1159,7 +1159,8 @@ class MarkerManageDialog(QDialog):
         self.table.setEditTriggers(
             QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
             QAbstractItemView.AnyKeyPressed)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        # 选一个单元格而不是整行（与其它记录窗口一致）
+        self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.table.cellChanged.connect(self._sync_coordinates)

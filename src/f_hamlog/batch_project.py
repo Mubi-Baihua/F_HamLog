@@ -90,7 +90,8 @@ class FrozenTableWidget(QTableWidget):
         self._frozen.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._frozen.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._frozen.setFocusPolicy(Qt.NoFocus)
-        self._frozen.setSelectionBehavior(QAbstractItemView.SelectRows)
+        # 与主表一致：选中一格而不是一整行（冻结层只是第 0 列的镜像）
+        self._frozen.setSelectionBehavior(QAbstractItemView.SelectItems)
         self._apply_frozen_theme()
         self.viewport().stackUnder(self._frozen)
         self._frozen.raise_()

@@ -3184,7 +3184,8 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         _hdr.setSectionResizeMode(2, QHeaderView.Interactive)
         tbl.setColumnWidth(1, 70)
         tbl.setColumnWidth(2, 100)
-        tbl.setSelectionBehavior(QAbstractItemView.SelectRows)
+        # 同主页表格：选一格而不是一整行（勾选看的是复选框，不是行高亮）
+        tbl.setSelectionBehavior(QAbstractItemView.SelectItems)
         tbl.setSelectionMode(QAbstractItemView.ExtendedSelection)
         tbl.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                             | QAbstractItemView.AnyKeyPressed)

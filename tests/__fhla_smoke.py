@@ -622,7 +622,7 @@ for tag, name, frag in (
     pump(1)
 
 mw, mtbl = _open_cf()
-mtbl.selectRow(0)                       # 第 0 行是标准字段「日期」
+mtbl.setCurrentCell(0, 0)               # 第 0 行是标准字段「日期」（表格只选单元格，selectRow 不生效）
 warn_cap.clear()
 _button(mw, '删除选中').click()
 pump(2)

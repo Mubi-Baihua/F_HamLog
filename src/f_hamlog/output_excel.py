@@ -199,7 +199,8 @@ def ask_columns(columns, defaults, parent=None):
     hdr.setSectionResizeMode(1, QHeaderView.Stretch)
     hdr.setSectionResizeMode(2, QHeaderView.Stretch)
     tbl.setColumnWidth(0, 56)
-    tbl.setSelectionBehavior(QAbstractItemView.SelectRows)
+    # 选中一个单元格而不是整行：整行蓝条会让人以为「这一行已被勾选」
+    tbl.setSelectionBehavior(QAbstractItemView.SelectItems)
     tbl.setSelectionMode(QAbstractItemView.ExtendedSelection)
     tbl.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                         | QAbstractItemView.AnyKeyPressed)
