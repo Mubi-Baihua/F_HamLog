@@ -12,7 +12,6 @@
 ### 编辑日志
 支持基本的业余无线电台通联日志的记录。
 支持从 ADI 文件导入导出。
-支持从 HAM 个人工具导入。
 支持导出为表格。
 
 ### 卫星通联
@@ -298,7 +297,6 @@ You can download F HamLog via the [downloader](https://github.com/Mubi-Baihua/F_
 ### Edit Log
 Supports basic logging of amateur radio QSO records.
 Supports import/export from ADI files.
-Supports import from HAM personal tools.
 Supports export to spreadsheets.
 
 ### Satellite Contacts
