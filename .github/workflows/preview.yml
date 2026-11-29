@@ -68,14 +68,16 @@ jobs:
       # ⚠️ 只检出打包要用的目录：仓库里 14 个历史版本目录约 1.4 GB（历代安装包），
       #    全量检出纯属下白工；sparse 只影响工作区文件，fetch-depth: 0 的历史照样完整，
       #    下面的「git rev-list --count」提交检测不受影响。
+      #    路径一律写相对路径（src/f_hamlog），带前导斜杠会被 git 当成 pattern 直接报
+      #    "fatal: specify directories rather than patterns (no leading slash)"。
       - name: 检出代码
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           sparse-checkout: |
-            /src/f_hamlog
-            /src/f_hamlog_installer
-            /.github
+            src/f_hamlog
+            src/f_hamlog_installer
+            .github
           sparse-checkout-cone-mode: true
 
       # ------------------------------------------------------------------

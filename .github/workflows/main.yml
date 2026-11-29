@@ -93,16 +93,19 @@ jobs:
       #    全量检出实测要 3 分 07 秒，纯属白下。sparse 后只剩下面四块，约 40 秒。
       #    根目录下的散文件（pyproject.toml、第三方模块.txt、README.md 等）在 cone 模式下
       #    总会包含，不用写。
+      #    ⚠️ 路径一律写成相对路径（src/f_hamlog），**不能带前导斜杠**：git sparse-checkout
+      #    set 在非 cone 解析下会把 /xxx 当成 pattern 并直接报
+      #    "fatal: specify directories rather than patterns (no leading slash)"。
       #    "提交产物到运行分支"那一步会自己把这个目录 add 回稀疏视图（见该步骤注释）。
       - name: 检出代码
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           sparse-checkout: |
-            /src/f_hamlog
-            /src/f_hamlog_installer
-            /src/F_HamLog_Remote_Log_Server_2.0.0
-            /.github
+            src/f_hamlog
+            src/f_hamlog_installer
+            src/F_HamLog_Remote_Log_Server_2.0.0
+            .github
           sparse-checkout-cone-mode: true
 
       # ------------------------------------------------------------------
@@ -680,7 +683,7 @@ jobs:
         with:
           fetch-depth: 1
           sparse-checkout: |
-            /src/f_hamlog
+            src/f_hamlog
           sparse-checkout-cone-mode: true
 
       # key / restore-keys 必须与上面 release 作业里的「缓存 Nuitka 构建目录」逐字一致：
