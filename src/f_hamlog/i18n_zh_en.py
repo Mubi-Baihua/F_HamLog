@@ -417,14 +417,14 @@ TRANSLATIONS = {
     '解密失败': 'Decryption failed',
     '加密项目': 'Encrypt project',
     '解密项目': 'Decrypt project',
-    '加密成功！\n请重新打开此项目。': 'Encrypted.\nPlease reopen this project.',
-    '解密成功！\n请重新打开此项目。': 'Decrypted.\nPlease reopen this project.',
+    '加密成功，请重新打开此项目': 'Encrypted, please reopen this project',
+    '解密成功，请重新打开此项目': 'Decrypted, please reopen this project',
     '加入失败': 'Join failed',
     '开放失败': 'Host failed',
     '同步失败': 'Sync failed',
     '排序失败': 'Sort failed',
     '排序完成': 'Sorted',
-    '按时间排序完成。': 'Sorted by time.',
+    '按时间排序完成': 'Sorted by time',
     '安装失败': 'Install failed',
     '安装成功': 'Installed',
     '运行成功': 'Completed',
@@ -717,8 +717,8 @@ TRANSLATIONS = {
     '、星历数据源': ', ephemeris sources',
     '、卫星数据缓存': ', satellite data cache',
     '、多人日志缓存': ', online log cache',
-    '替换完成：影响 {} 条记录，共 {} 处替换。':
-        'Replaced: {} record(s), {} occurrence(s) in total.',
+    '替换完成：影响 {} 条记录，共 {} 处替换':
+        'Replaced: {} record(s), {} occurrence(s) in total',
     '安装程序运行成功！\n安装完成后，请重新打开插件设置。':
         'Installer finished successfully!\nPlease reopen Plugin settings.',
     '安装失败：{}': 'Installation failed: {}',
@@ -1011,4 +1011,14 @@ TRANSLATIONS = {
         'prediction span first.',
     '本次窗口': 'This pass',
     '剩余': 'left',
+    #  「导出为表格」的列格式（自定义要导出的列 / 列序 / 表头）
+    '导出': 'Export',
+    '字段': 'Field',
+    '表头': 'Header',
+    '勾选要导出的列，用「上移 / 下移」调整顺序；'
+    '表头文字可以自行修改，留空则用字段名。':
+        'Tick the columns to export and reorder them with "Move up / Move down". '
+        'Header text can be edited; leave it empty to use the field name.',
+    '请至少勾选一列。': 'Please tick at least one column.',
+    '导出过程中发生错误：': 'An error occurred while exporting:',
 }

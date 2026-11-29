@@ -1838,6 +1838,13 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         # 否则用户自定义的字段名可能被词表「顺手翻掉」。
         combo._i18n_skip = True
 
+    def export_field_choices():
+        """「导出为表格」能选的全部列：``[(键, 当前语言的显示名)]``。
+
+        与搜索 / 统计图同一个出处（``field_entries()``），自定义字段不会漏。
+        """
+        return [(k, label) for k, label, _is_custom in search_field_choices()]
+
     def set_field_defs(entries):
         """整体替换字段定义（顺序 / 名称 / 必填 / 主页显示），并立即落盘。
 
@@ -2898,7 +2905,8 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
 
     def output_excel(file):
         from f_hamlog import output_excel
-        output_excel.main(file)
+        # 字段清单走 field_entries()（标准 20 + 本项目自定义字段），导出前可勾选/排序/改表头
+        output_excel.main(file, fields=export_field_choices())
 
     def get_selected_records():
         if table is None:
@@ -2946,9 +2954,10 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         save_path = complete_project_suffix(save_path, sel)
         # 按扩展名分派：.fhla 附带属性块，其余与旧版一致（只写记录）
         save_project_file(save_path, selected_records, key, editor=_fhla_editor())
-
-            
-        QMessageBox.information(window, "导出成功", f"已导出 {len(selected_records)} 条记录到：\n{save_path}")
+        # 结果反馈一律走气泡（不再弹 QMessageBox：导出成功不需要用户点「确定」）
+        toast_tip.show_toast(
+            i18n.tr('已导出 {} 条记录到：\n{}').format(len(selected_records), save_path),
+            window)
 
     def output_selected_adi():
         selected_records = get_selected_records()
@@ -2962,7 +2971,7 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         if not selected_records:
             return
         from f_hamlog import output_excel
-        output_excel.main(selected_records)
+        output_excel.main(selected_records, fields=export_field_choices())
 
     # 恢复场景：不弹“新建文件”对话框（否则一打开就逼用户选路径）。
     # 待用户真正点击“保存”时，再由 save()/_do_save 弹出“保存恢复的文件”。
@@ -3052,7 +3061,8 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             _fhla['dirty'] = False
             QMessageBox.warning(window, '加密失败', f'写入加密文件失败：{e}')
             return
-        QMessageBox.information(window,'加密项目','加密成功！\n请重新打开此项目。')
+        # 加密成功后窗口马上 close()，气泡不能再挂在它下面（父窗口隐藏会带走子窗口）
+        toast_tip.show_toast(i18n.tr('加密成功，请重新打开此项目'), None)
         window.close()
     def aes_close_():
         input_key = fhl_rw.get_user_key_dialog()
@@ -3068,7 +3078,8 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             _fhla['dirty'] = False
             QMessageBox.warning(window, '解密项目', f'写入文件失败：{e}')
             return
-        QMessageBox.information(window,'解密项目','解密成功！\n请重新打开此项目。')
+        # 同加密：窗口随即关闭，气泡挂在屏幕级（parent=None）才不会跟着消失
+        toast_tip.show_toast(i18n.tr('解密成功，请重新打开此项目'), None)
         window.close()
 
     aes_action = None
@@ -3565,7 +3576,7 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
                 
                 if message:
                     table_update()
-                    QMessageBox.information(window, "排序完成", "按时间排序完成。")
+                    toast_tip.show_toast(i18n.tr('按时间排序完成'), window)
             except Exception as e:
                 QMessageBox.warning(window, "排序失败", str(e))
 
@@ -3757,7 +3768,9 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             save_path = complete_project_suffix(save_path, sel)
             # 按扩展名分派：.fhla 附带属性块，其余与旧版一致（只写记录）
             save_project_file(save_path, recs, key, editor=_fhla_editor())
-            QMessageBox.information(research_window, "导出成功", f"已导出 {len(recs)} 条记录到：\n{save_path}")
+            toast_tip.show_toast(
+                i18n.tr('已导出 {} 条记录到：\n{}').format(len(recs), save_path),
+                research_window)
 
         def _export_search_adi():
             recs = _search_records()
@@ -3771,7 +3784,7 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             if not recs:
                 return
             from f_hamlog import output_excel
-            output_excel.main(recs)
+            output_excel.main(recs, fields=export_field_choices())
 
         # 菜单栏“选择”：快捷键与主窗口一致（Ctrl+A 全选 / Ctrl+I 反选 / Ctrl+D 取消选择）
         _mb = research_window.menuBar()
@@ -4103,8 +4116,8 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
                     affected += 1
                     total += len(re.findall(re.escape(q), val, re.IGNORECASE))
         table_update()
-        QMessageBox.information(window, '查找替换',
-                                f'替换完成：影响 {affected} 条记录，共 {total} 处替换。')
+        toast_tip.show_toast(
+            i18n.tr('替换完成：影响 {} 条记录，共 {} 处替换').format(affected, total), window)
 
     def show_statistics(records=None, parent=None, scope_labels=None, scope_resolver=None, default_scope=None):
         owner = parent if parent is not None else window
