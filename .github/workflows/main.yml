@@ -45,6 +45,13 @@ on:
         description: '是否额外上传 main.dist 构建产物（调试用，会明显变慢）'
         required: false
         default: 'false'
+  # 定时任务**不发版**，只干一件事：把正式版的 Nuitka 构建缓存「续期」一次。
+  # GitHub 的 Actions 缓存 7 天无人访问就自动删除，而两次发布往往隔一两周 ——
+  # 缓存一没，下次发布就是 Nuitka 全量重编（实测 41 分钟，命中缓存只需 8~12 分钟）。
+  # 这里每 3 天访问一次，缓存永远不会走到过期那一步；真正发版仍然只有手动 Run workflow。
+  # 详见末尾 warm_cache 作业的注释。
+  schedule:
+    - cron: '0 20 */3 * *'
 
 # 同一分支只保留最新一次发布流程，避免同时写 Releases
 concurrency:
@@ -68,6 +75,8 @@ env:
 jobs:
   release:
     name: 打包并发布
+    # 定时任务只用来续期缓存，绝不能顺手把版本发出去：非手动触发一律不跑这个作业。
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 120
 
@@ -79,8 +88,22 @@ jobs:
       # ------------------------------------------------------------------
       # 0. 检出代码（版本号要从工作区里的 src/f_hamlog/__init__.py 读，必须先检出）
       # ------------------------------------------------------------------
+      # ⚠️ 只检出打包真正要用的目录（sparse-checkout）。仓库里躺着 14 个历史版本目录
+      #    共约 1.4 GB（其中 "F HamLog 2 Inno Setup" 独占 727 MB 的历代安装包），
+      #    全量检出实测要 3 分 07 秒，纯属白下。sparse 后只剩下面四块，约 40 秒。
+      #    根目录下的散文件（pyproject.toml、第三方模块.txt、README.md 等）在 cone 模式下
+      #    总会包含，不用写。
+      #    "提交产物到运行分支"那一步会自己把这个目录 add 回稀疏视图（见该步骤注释）。
       - name: 检出代码
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            /src/f_hamlog
+            /src/f_hamlog_installer
+            /src/F_HamLog_Remote_Log_Server_2.0.0
+            /.github
+          sparse-checkout-cone-mode: true
 
       # ------------------------------------------------------------------
       # 0a. 解析版本号，推导全部产物名称
@@ -356,6 +379,22 @@ jobs:
           #    下表现为「双击一闪而过 / 完全没反应，连日志都没有」。
           #    只在这一步设置，不影响其它步骤；用分号保留原有值。
           $env:PYTHONPATH = (Join-Path $env:GITHUB_WORKSPACE 'src') + ';' + $env:PYTHONPATH
+          # ⚠️ 末尾四组 --noinclude-* / --nofollow-import-to 是「体积裁剪」，删的都是确认用不到的东西，
+          #    每项都标了原因和实测体积（main.dist 从 274 MB 降到约 256 MB，安装包小 6 MB 左右）：
+          #      · PIL.AvifImagePlugin：matplotlib 只画统计图，从不开 avif 图片；整个 Pillow 里
+          #        最肥的就是它，不 follow 就不收 _avif.pyd（8 MB）。Pillow 的 Image.init()
+          #        对插件导入失败是 try/except ImportError 吞掉的，删了不会报错。
+          #      · qt6pdf.dll + qpdf.dll：Qt 的 PDF 支持其实是被 imageformats\qpdf.dll 这个
+          #        图片插件拽进来的（4.6 MB），程序不显示 PDF —— 统计图是 plt.show() 的窗口。
+          #      · qdirect2d.dll：Windows 上 Qt 走 qwindows 平台插件，direct2d 只在显式设
+          #        QT_QPA_PLATFORM=direct2d 时才用，正常启动摸不到（1 MB）。
+          #      · matplotlib 自带字体只留 DejaVu Sans 系列：中文走系统 SimHei / 微软雅黑，
+          #        STIX（数学公式）、Computer Modern、Serif、Mono 四个字族纯属陪跑（3.3 MB）。
+          #        别动 DejaVuSans*.ttf —— 它是 font.sans-serif 的兜底，删了中文标题会变方块。
+          #      · --python-flag=no_docstrings,no_asserts：去掉字符串常量表里的 docstring、
+          #        去掉 assert 自检，exe 再小 1~2 MB，解释器初始化也快一点。
+          #        程序不读 __doc__（CLI 说明文本都是显式字符串），assert 只用于开发期自检。
+          #    ⚠️ 别再补 --lto=yes：MSVC 下 LTO 只增打包时间（+5~10 分钟），运行期提升不到 2%。
           & $env:PYTHON_VENV -m nuitka --standalone `
             --assume-yes-for-downloads `
             --output-filename="$env:APP_EXE_NAME" `
@@ -372,7 +411,16 @@ jobs:
             --include-data-dir=src/f_hamlog/file=file/ `
             --noinclude-data-files="file/log/*.log" `
             --noinclude-data-files="file/*backup.fhl" `
-            --noinclude-data-files="file/python-*.exe"
+            --noinclude-data-files="file/python-*.exe" `
+            --nofollow-import-to=PIL.AvifImagePlugin `
+            --noinclude-dlls=qt6pdf.dll `
+            --noinclude-dlls=qpdf.dll `
+            --noinclude-dlls=qdirect2d.dll `
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/STIX*.ttf" `
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/cm*.ttf" `
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/DejaVuSerif*.ttf" `
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/DejaVuSansMono*.ttf" `
+            --python-flag=no_docstrings,no_asserts
           if ($LASTEXITCODE -ne 0) { throw "Nuitka 打包失败（退出码 $LASTEXITCODE）" }
 
       - name: 校验打包产物
@@ -478,6 +526,14 @@ jobs:
 
           $setupSrc = Join-Path $env:GITHUB_WORKSPACE "release\$env:SETUP_BASE.exe"
           $setupDst = Join-Path $env:GITHUB_WORKSPACE $env:COMMIT_SETUP
+
+          # 「F HamLog 2 Inno Setup」被稀疏检出排除在工作区外了（见「检出代码」），
+          # 往里面写产物之前先把它 add 回稀疏视图 —— 否则写进去的文件 git 根本看不见，
+          # git add 会报 pathspec 不匹配。add 的时候 Git 只按需把该目录取回工作区。
+          # 没启用稀疏检出时这条命令会失败，属于正常情况（等于目录本来就在），忽略即可。
+          $sparseDir = Split-Path $env:COMMIT_SETUP -Parent
+          git sparse-checkout add $sparseDir 2>$null
+          if ($LASTEXITCODE -ne 0) { Write-Host '未启用稀疏检出（或该目录已在工作区），按普通检出继续' }
 
           New-Item -ItemType Directory -Path (Split-Path $setupDst -Parent) -Force | Out-Null
           Copy-Item $setupSrc $setupDst -Force
@@ -594,3 +650,59 @@ jobs:
             $summary.Add('- 已按 `commit_artifacts=false` 跳过：产物只在 Release 附件里，仓库分支未改动')
           }
           [System.IO.File]::AppendAllLines($env:GITHUB_STEP_SUMMARY, $summary.ToArray(), (New-Object System.Text.UTF8Encoding $false))
+
+  # ----------------------------------------------------------------------------
+  # 构建缓存续期（只由定时任务触发：不发版、不打包、不动 git）
+  # ----------------------------------------------------------------------------
+  # 为什么需要这个作业：
+  #   GitHub 的 Actions 缓存在「连续 7 天无人访问」后会被自动删除。正式发布常常隔
+  #   一两周才一次，于是每次点 Run workflow 时缓存早就没了 → Nuitka 全量重编。
+  #   实测对比：缓存命中 8 分 11 秒，全量 40 分 58 秒（同一次发布里 Inno 只花 49 秒，
+  #   也就是 46 分钟的运行里 41 分钟都在等 Nuitka）。
+  #   这里每 3 天把正式版的 main.build 缓存「恢复」一次 —— 下载即算访问，访问时间随之
+  #   刷新，永远走不到过期那一步。整个作业约 1~2 分钟，其余什么都没做。
+  # ⚠️ 缓存是按分支存的，而定时任务只在**默认分支**上运行。所以这一招的前提是
+  #    「在 main 上点 Run workflow」发布；在 develop 上发布时，develop 的缓存条目
+  #    main 读不到，反过来也一样 —— 那种情况下仍会全量重编。
+  warm_cache:
+    name: 续期构建缓存
+    if: github.event_name == 'schedule'
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: 检出代码（只取算缓存键用得上的源码）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            /src/f_hamlog
+          sparse-checkout-cone-mode: true
+
+      # key / restore-keys 必须与上面 release 作业里的「缓存 Nuitka 构建目录」逐字一致：
+      # 缓存靠 key 索引，差一个字符就是另一个条目，恢复不到就白跑一趟。
+      # schedule 触发时 inputs.* 全是空串（默认值只对手动触发生效），所以这里写死
+      # 3.13 / F HamLog 2。若哪天改了 workflow_dispatch 里的默认 Python 版本或 exe 名，
+      # 这两行要跟着改，否则续期的永远是旧 key。
+      # 只 restore 不 save：续期不需要产出新条目，写回去只会把缓存撑胖。
+      - name: 恢复正式版的 Nuitka 构建缓存（仅恢复，不保存）
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: main.build
+          key: ${{ runner.os }}-nuitka-build-3.13-F HamLog 2-${{ hashFiles('src/f_hamlog/**/*.py') }}
+          restore-keys: |
+            ${{ runner.os }}-nuitka-build-3.13-F HamLog 2-
+
+      - name: 报告续期结果
+        run: |
+          if (Test-Path 'main.build') {
+            $n = (Get-ChildItem 'main.build' -Recurse -File -ErrorAction SilentlyContinue).Count
+            Write-Host "缓存已续期：main.build 共 $n 个文件，正式版的构建缓存有效期重新从头计算"
+          } else {
+            Write-Host '没恢复出 main.build：要么缓存已经被清（先用 main 手动发布一次重新建立），要么 key 对不上'
+          }

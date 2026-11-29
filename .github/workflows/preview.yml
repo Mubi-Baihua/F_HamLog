@@ -65,10 +65,18 @@ jobs:
       # ------------------------------------------------------------------
       # 0. 检出代码（含完整历史，供提交检测使用）
       # ------------------------------------------------------------------
+      # ⚠️ 只检出打包要用的目录：仓库里 14 个历史版本目录约 1.4 GB（历代安装包），
+      #    全量检出纯属下白工；sparse 只影响工作区文件，fetch-depth: 0 的历史照样完整，
+      #    下面的「git rev-list --count」提交检测不受影响。
       - name: 检出代码
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          sparse-checkout: |
+            /src/f_hamlog
+            /src/f_hamlog_installer
+            /.github
+          sparse-checkout-cone-mode: true
 
       # ------------------------------------------------------------------
       # 1. 提交检测：上次执行到现在，develop 上有没有新提交
@@ -509,6 +517,10 @@ jobs:
           #    下表现为「双击一闪而过 / 完全没反应，连日志都没有」。
           #    只在这一步设置，不影响其它步骤；用分号保留原有值。
           $env:PYTHONPATH = (Join-Path $env:GITHUB_WORKSPACE 'src') + ';' + $env:PYTHONPATH
+          # ⚠️ 末尾那组 --noinclude-* / --nofollow-import-to 是体积裁剪，必须与
+          #    main.yml（正式版）逐字保持一致 —— 预览包与正式包只是 AppId / exe 名不同，
+          #    打包内容一旦漂移，「预览版没问题、正式版炸」这类问题就查不清了。
+          #    每一项的原因与实测体积见 main.yml「Nuitka 独立打包」里同位置的注释。
           & $env:PYTHON_VENV -m nuitka --standalone `
             --assume-yes-for-downloads `
             --output-filename="$env:APP_EXE_NAME" `
@@ -525,7 +537,16 @@ jobs:
             --include-data-dir=src/f_hamlog/file=file/ `
             --noinclude-data-files="file/log/*.log" `
             --noinclude-data-files="file/*backup.fhl" `
-            --noinclude-data-files="file/python-*.exe"
+            --noinclude-data-files="file/python-*.exe" `
+            --nofollow-import-to=PIL.AvifImagePlugin `
+            --noinclude-dlls=qt6pdf.dll `
+            --noinclude-dlls=qpdf.dll `
+            --noinclude-dlls=qdirect2d.dll `
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/STIX*.ttf" `
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/cm*.ttf" `
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/DejaVuSerif*.ttf" `
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/DejaVuSansMono*.ttf" `
+            --python-flag=no_docstrings,no_asserts
           if ($LASTEXITCODE -ne 0) { throw "Nuitka 打包失败（退出码 $LASTEXITCODE）" }
 
       - name: 校验打包产物
