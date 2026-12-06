@@ -1,0 +1,404 @@
+name: 生成 deb 安装包（Linux · Nuitka → dpkg-deb → Artifact）
+
+# 目标：在 Linux runner 上从源码直接编出 F HamLog 的 .deb，作为一个 Artifact 供下载。
+#
+# 明确不做的事（与 main.yml 的 Windows 发布流程彻底隔离）：
+#   · 不提交、不推送、不打 tag —— permissions 只有 contents: read，连写权限都没给；
+#   · 不创建 / 不更新 Release —— 全程不调用 gh，也不需要 GITHUB_TOKEN 的任何额外权限；
+#   · 不依赖任何 secret（普通 actions/upload-artifact 就够）；
+#   · 不写仓库里的任何目录（产物只在 runner 的临时工作区与 Artifact 里）。
+#
+# 与 main.yml / preview.yml 的共同点：版本号同样只读 src/f_hamlog/__init__.py 的
+# __version__，依赖同样只认根目录的 第三方模块.txt（全 == 锁版本），绝不在这里另写包名。
+#
+# 手动触发：Actions 页面选本工作流 → "Run workflow"。
+on:
+  workflow_dispatch:
+    inputs:
+      python_version:
+        description: '构建所用 Python 版本（pyproject 要求 >=3.13）'
+        required: false
+        default: '3.13'
+
+# 同一分支只留最新一次，重复点击不会堆出多份并发构建
+concurrency:
+  group: linux-deb-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+  PIP_PROGRESS_BAR: 'off'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+
+jobs:
+  deb:
+    name: 打包 deb
+    # ⚠️ 固定 ubuntu-22.04，不要随手改成 ubuntu-latest：
+    #   1) glibc 基线。Nuitka 只是「不装 Python」，C 运行库仍来自构建机 —— 在 22.04
+    #      （glibc 2.35）上编出来的包能在 22.04 及更新的发行版上跑；换到 24.04
+    #      （glibc 2.39）编，22.04 用户装上去直接 "GLIBC_2.38 not found"。
+    #   2) 包名稳定。24.04 把 libasound2 改成了 libasound2t64，apt 装依赖的写法会跟着变。
+    runs-on: ubuntu-22.04
+    # Nuitka 全量重编（本流程没有构建缓存，原因见「缓存 pip 下载」一步的注释）
+    timeout-minutes: 90
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      # ------------------------------------------------------------------
+      # 0. 检出（稀疏，只取打包真正需要的两块）
+      # ------------------------------------------------------------------
+      # 仓库里躺着 14 个历史版本目录约 1.4 GB（"F HamLog 2 Inno Setup" 独占 727 MB），
+      # 全量检出纯属白下。根目录的散文件（pyproject.toml、第三方模块.txt、LICENSE）
+      # 在 cone 模式下总会包含，不用写。
+      # ⚠️ 路径写相对路径，带前导斜杠会被 git sparse-checkout 当成 pattern 直接报错。
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            src/f_hamlog
+            .github
+          sparse-checkout-cone-mode: true
+
+      # ------------------------------------------------------------------
+      # 0a. 解析版本号（唯一来源，与 main.yml 同一套规则）
+      # ------------------------------------------------------------------
+      - name: 解析版本号与 deb 文件名
+        run: |
+          # 这一步在 setup-python 之前，用系统自带的 python3（runner 一定有）
+          VERSION=$(python3 - <<'PY'
+          import pathlib, re
+          text = pathlib.Path('src/f_hamlog/__init__.py').read_text(encoding='utf-8')
+          m = re.search(r'__version__\s*=\s*["\']([^"\']*)["\']', text)
+          print(m.group(1).strip() if m else '')
+          PY
+          )
+          if [ -z "$VERSION" ]; then
+            echo "::error::没能从 src/f_hamlog/__init__.py 读到 __version__"
+            exit 1
+          fi
+          # deb 的 Version 字段只接受数字点版本（预览版串 "Preview UTC-…" 不能进来）
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+(\.[0-9]+)*$'; then
+            echo "::error::版本号不合法：「$VERSION」，应形如 2.10.0"
+            exit 1
+          fi
+          ARCH=$(dpkg --print-architecture)
+          if [ -z "$ARCH" ]; then
+            echo "::error::读不到 dpkg 架构（dpkg --print-architecture 返回空）"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "ARCH=$ARCH"     >> "$GITHUB_ENV"
+          echo "DEB_FILE=f-hamlog_${VERSION}_${ARCH}.deb" >> "$GITHUB_ENV"
+          echo "版本号 $VERSION / 架构 $ARCH → f-hamlog_${VERSION}_${ARCH}.deb"
+
+      # ------------------------------------------------------------------
+      # 1. 系统依赖
+      # ------------------------------------------------------------------
+      # 分两类：
+      #   a) 编译期：Nuitka 要用 gcc 把模块编成 .so（build-essential），patchelf 偶尔用得上；
+      #   b) 运行期：Qt 6 的 xcb 平台插件在**无显示器的 runner** 上也要动态链接这些库，
+      #      缺一个就 "Could not load the Qt platform plugin xcb"。
+      # 这里装一遍还有个额外好处：后面「真装一遍 deb」时 apt 能直接从本地装，
+      # 顺便验证 control 里的 Depends 写的是真实存在的包名（写错这里就会挂）。
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential patchelf ccache \
+            libegl1 libgl1 libfontconfig1 libdbus-1-3 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xinerama0
+
+      # ------------------------------------------------------------------
+      # 2. Python 依赖
+      # ------------------------------------------------------------------
+      # 只缓存 pip 的下载缓存（几十 MB），**刻意不缓存 main.build**：
+      #   GitHub 的缓存配额是整个仓库共享的 10 GB，而 Linux 的 Nuitka 构建目录
+      #   动辄 1~1.5 GB；放进来会按 LRU 把 Windows 那两份（正式版 / 预览版）
+      #   辛苦养着的 main.build 挤掉 —— 那才是真正影响发布时长的缓存。
+      #   本流程是手动触发、频率很低，多花十几分钟换 Windows 发布不被拖慢，值。
+      - name: 缓存 pip 下载
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('第三方模块.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      - name: 设置 Python ${{ inputs.python_version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: 准备虚拟环境与依赖
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip --progress-bar off
+          # 依赖版本只认 第三方模块.txt；用 ASCII 名字的副本装，
+          # 免得 pip 回显中文路径（Windows 那边为此踩过 cp1252 的坑，这里保持一致习惯）
+          cp 第三方模块.txt "$RUNNER_TEMP/requirements-ci.txt"
+          .venv/bin/python -m pip install --progress-bar off --no-input \
+            -r "$RUNNER_TEMP/requirements-ci.txt"
+          .venv/bin/python -c "import sys, importlib.metadata as md; print('Python', sys.version.split()[0]); [print(n, md.version(n)) for n in ('nuitka','PySide6','skyfield','numpy','matplotlib','pandas')]"
+
+      # ------------------------------------------------------------------
+      # 3. Nuitka 独立打包（Linux）
+      # ------------------------------------------------------------------
+      - name: Nuitka 独立打包
+        run: |
+          # ⚠️ PYTHONPATH 必须带上 <repo>/src，否则打出的是空壳：
+          #    Nuitka 解析 __main__.py 里的 "from f_hamlog.main import main" 时若看不到
+          #    这个包，会把 __main__.py 当孤立脚本编译 —— 不报错也不告警，产出的可执行
+          #    文件一启动就 ModuleNotFoundError。Windows 那边为此专门加过这一步。
+          export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+
+          # ⚠️ --output-folder-name=main 保留：Nuitka 默认按主模块文件名起目录名
+          #    （--main=…/__main__.py → __main__.dist），显式钉死基名后下游路径一律可预测。
+          # ⚠️ 别加 --include-module：remote_crypto 由 project.py 的
+          #    "from f_hamlog import remote_crypto" 自动跟随收录；点分名写进 --include-module
+          #    会在主模块编译前解析，必然 FATAL。
+          # ⚠️ Windows 那套 --noinclude-dlls=qt6pdf.dll / qpdf.dll / qdirect2d.dll 在这里
+          #    一律不要：Linux 下它们叫 libQt6Pdf.so.6 之类，写错名字 Nuitka 只会告警，
+          #    白抄一堆噪音。改为保留体积裁剪里跨平台安全的那几项。
+          # ⚠️ 排除项里最要紧的是 file/python-*.exe（约 30 MB 的 Windows 安装器，Linux 用不上）
+          #    和 file/keys/*（私钥目录，绝不能随公开包发出去）。
+          .venv/bin/python -m nuitka --standalone \
+            --assume-yes-for-downloads \
+            --output-filename=f-hamlog \
+            --output-folder-name=main \
+            --main=src/f_hamlog/__main__.py \
+            --enable-plugin=pyside6 \
+            --include-package=skyfield \
+            --include-package-data=skyfield \
+            --include-package=numpy \
+            --include-data-dir=src/f_hamlog/file=file/ \
+            --noinclude-data-files="file/log/*.log" \
+            --noinclude-data-files="file/*backup.fhl" \
+            --noinclude-data-files="file/python-*.exe" \
+            --noinclude-data-files="file/keys/*" \
+            --noinclude-data-files="file/remote_rooms/*" \
+            --nofollow-import-to=PIL.AvifImagePlugin \
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/STIX*.ttf" \
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/cm*.ttf" \
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/DejaVuSerif*.ttf" \
+            --noinclude-data-files="matplotlib/mpl-data/fonts/ttf/DejaVuSansMono*.ttf" \
+            --python-flag=no_docstrings,no_asserts
+
+      # ------------------------------------------------------------------
+      # 4. 校验产物（挡住「打包成功但产物是空壳」这整类问题）
+      # ------------------------------------------------------------------
+      - name: 校验打包产物
+        run: |
+          BIN=main.dist/f-hamlog
+          if [ ! -x "$BIN" ]; then
+            echo "::error::没找到可执行文件 $BIN"
+            ls -la main.dist 2>/dev/null | head -20 || true
+            exit 1
+          fi
+          echo "主程序：$BIN（$(du -h "$BIN" | cut -f1)）"
+          echo "main.dist 文件数：$(find main.dist -type f | wc -l)"
+
+          # 空包检查：f_hamlog 包没被收录时这里必然扫不到，一启动就是 ModuleNotFoundError
+          if ! grep -qa 'f_hamlog.app_log' "$BIN"; then
+            echo "::error::产物里找不到 'f_hamlog.app_log' —— f_hamlog 包没被收录。请检查 PYTHONPATH 是否带上了 <repo>/src"
+            exit 1
+          fi
+          echo "空包检查通过"
+
+          # 数据目录必须随包带上（程序靠 exe 旁边的 file/ 找 m_xml.txt / amateur.tle）
+          for f in file/m_xml.txt file/amateur.tle; do
+            if [ ! -f "main.dist/$f" ]; then
+              echo "::error::缺少数据文件 main.dist/$f"
+              exit 1
+            fi
+          done
+          # 私钥目录绝不能随公开包发出去。--noinclude-data-files 只删文件、不删空目录，
+          # 所以这里按「有没有文件」判定，并把留下的空壳一并清掉
+          # （CI 里 git 不跟踪空目录，正常情况这个 keys/ 根本不存在）
+          if [ -n "$(find main.dist/file/keys -type f 2>/dev/null | head -1)" ]; then
+            echo "::error::file/keys 里有文件被打进了产物（私钥目录，不应随包分发）"
+            exit 1
+          fi
+          rm -rf main.dist/file/keys
+          echo "数据文件检查通过"
+
+      # ------------------------------------------------------------------
+      # 5. 组装 deb 目录树
+      # ------------------------------------------------------------------
+      # deb 的结构就三样：DEBIAN/control（元数据）+ 要安装的文件树 + 打包命令。
+      # 布局约定：
+      #   /opt/f-hamlog/                  整个 Nuitka standalone 目录（含 file/）
+      #   /usr/bin/f-hamlog               启动器脚本（不是软链，见下）
+      #   /usr/share/applications/*.desktop 菜单项
+      #   /usr/share/icons/hicolor/256x256/apps/f-hamlog.png 图标
+      #   /usr/share/doc/f-hamlog/copyright  许可证
+      - name: 组装 deb 目录树
+        run: |
+          ROOT="build-deb/f-hamlog"
+          rm -rf build-deb
+          mkdir -p "$ROOT/DEBIAN" "$ROOT/opt/f-hamlog" "$ROOT/usr/bin" \
+                   "$ROOT/usr/share/applications" \
+                   "$ROOT/usr/share/icons/hicolor/256x256/apps" \
+                   "$ROOT/usr/share/doc/f-hamlog"
+
+          cp -a main.dist/. "$ROOT/opt/f-hamlog/"
+
+          # ---- 启动器脚本 ----
+          # 为什么不是软链：程序的数据目录解析顺序是
+          #   F_HAMLOG_DATA_DIR → exe 所在目录 → 模块目录 → cwd，
+          # 而 /opt 对普通用户只读 —— 设置、日志、日志文件全写不进去。
+          # 所以由启动器把 F_HAMLOG_DATA_DIR 指到 ~/.local/share/F_HamLog，
+          # 首次运行时把随包的 file/ 种子复制过去（m_xml.txt / amateur.tle / main.fhla）。
+          cat > "$ROOT/usr/bin/f-hamlog" <<'SH'
+          #!/bin/sh
+          # F HamLog 启动器：/opt 只读，数据目录放到用户家目录
+          BASE="${XDG_DATA_HOME:-$HOME/.local/share}/F_HamLog"
+          if [ ! -d "$BASE/file" ]; then
+            mkdir -p "$BASE" || exit 1
+            cp -a /opt/f-hamlog/file "$BASE/file" || exit 1
+          fi
+          export F_HAMLOG_DATA_DIR="$BASE"
+          exec /opt/f-hamlog/f-hamlog "$@"
+          SH
+          chmod 755 "$ROOT/usr/bin/f-hamlog"
+
+          # ---- 菜单项 ----
+          # 内容必须 UTF-8、末尾带换行；Exec 用启动器名（/usr/bin 在 PATH 里）
+          cat > "$ROOT/usr/share/applications/f-hamlog.desktop" <<'DESK'
+          [Desktop Entry]
+          Type=Application
+          Name=F HamLog
+          GenericName=Amateur Radio Log
+          Comment=业余无线电日志管理工具
+          Comment[en_US]=Amateur radio log manager
+          Exec=f-hamlog
+          Icon=f-hamlog
+          Terminal=false
+          Categories=Utility;Network;HamRadio;
+          Keywords=hamradio;log;adif;satellite;
+          DESK
+          chmod 644 "$ROOT/usr/share/applications/f-hamlog.desktop"
+
+          # ---- 图标 ----
+          # 仓库里只有 Windows 用的 .ico，Linux 的 .desktop 需要 PNG，用 Pillow 转一张。
+          # （Pillow 是 matplotlib 的依赖，装依赖时已经在 venv 里了）
+          .venv/bin/python - <<'PY'
+          from PIL import Image
+          try:
+              resample = Image.Resampling.LANCZOS
+          except AttributeError:      # Pillow < 9.1
+              resample = Image.LANCZOS
+          im = Image.open('src/f_hamlog/file/F_HamLog.ico')
+          im = im.convert('RGBA').resize((256, 256), resample)
+          im.save('build-deb/f-hamlog/usr/share/icons/hicolor/256x256/apps/f-hamlog.png')
+          print('图标已生成：256x256 PNG')
+          PY
+
+          install -m 644 LICENSE "$ROOT/usr/share/doc/f-hamlog/copyright"
+
+          # ---- control ----
+          # Depends 只列真正会被动态链接到的东西。刻意不写 libglib2.0-0：
+          # Ubuntu 24.04 把它换成了 libglib2.0-0t64，写死了在老新系统上必有一边装不上。
+          SIZE=$(du -sk --exclude=DEBIAN "$ROOT" | cut -f1)
+          cat > "$ROOT/DEBIAN/control" <<EOF
+          Package: f-hamlog
+          Version: $VERSION
+          Architecture: $ARCH
+          Maintainer: Mubi-Baihua <mubi-baihua@users.noreply.github.com>
+          Installed-Size: $SIZE
+          Section: hamradio
+          Priority: optional
+          Depends: libc6 (>= 2.35), libxcb-cursor0, libxkbcommon-x11-0, libegl1, libgl1, libfontconfig1, libdbus-1-3
+          Homepage: https://github.com/Mubi-Baihua/F_HamLog
+          Description: F HamLog - amateur radio log manager
+           F HamLog is a PySide6 desktop application for amateur radio logging.
+           It supports ADIF and .fhl/.fhla project files, satellite pass
+           prediction, map views and a multi-user remote log server.
+          EOF
+
+          echo "—— control ——"
+          cat "$ROOT/DEBIAN/control"
+
+          # ------------------------------------------------------------------
+          # 6. 打 deb
+          # ------------------------------------------------------------------
+          # --root-owner-group：让文件属主固定为 root:root，不必 sudo（dpkg >= 1.19）
+          # -Zxz：xz 压缩（默认也是 xz，写出来是为了别被将来改默认值坑到）
+          mkdir -p dist
+          dpkg-deb --root-owner-group -Zxz --build "$ROOT" "dist/$DEB_FILE"
+          ls -lh dist/
+
+      # ------------------------------------------------------------------
+      # 7. 真装一遍（顺便验证 Depends 里的包名在目标发行版上确实存在）
+      # ------------------------------------------------------------------
+      - name: 安装 deb 并冒烟
+        run: |
+          sudo apt-get install -y "./dist/$DEB_FILE"
+          echo "—— 已安装的包 ——"
+          dpkg -s f-hamlog | sed -n '1,12p'
+          echo "—— 关键文件 ——"
+          ls -l /opt/f-hamlog/f-hamlog /usr/bin/f-hamlog /usr/share/applications/f-hamlog.desktop
+          dpkg -L f-hamlog | wc -l | xargs echo "安装的文件总数："
+
+          # 冒烟：离屏跑 25 秒。程序是常驻窗口，跑满 25 秒被 timeout 结束（退出码 124）
+          # 说明启动链路正常；提前退出且非 0 才算失败。
+          export QT_QPA_PLATFORM=offscreen
+          rc=0
+          timeout 25 f-hamlog > "$RUNNER_TEMP/smoke.log" 2>&1 || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
+            echo "::error::启动冒烟失败（退出码 $rc）"
+            tail -50 "$RUNNER_TEMP/smoke.log" || true
+            exit 1
+          fi
+          echo "启动冒烟通过（退出码 $rc：124 = 跑满 25 秒后被超时结束，属正常）"
+
+          # 启动器是否把数据目录建好并铺了种子文件
+          DATA="${XDG_DATA_HOME:-$HOME/.local/share}/F_HamLog"
+          if [ ! -f "$DATA/file/m_xml.txt" ]; then
+            echo "::error::启动器没有初始化数据目录 $DATA"
+            ls -la "$DATA" 2>/dev/null || true
+            exit 1
+          fi
+          echo "数据目录已初始化：$DATA"
+          ls -la "$DATA/file" | head
+
+      # ------------------------------------------------------------------
+      # 8. 上传 Artifact（本流程唯一的产出）
+      # ------------------------------------------------------------------
+      # ⚠️ if: always() 是刻意的：pack 完成后即使「安装冒烟」判定失败，
+      #    deb 也照样能下载下来自己排查 —— 不能因为一个诊断步骤把产物一起带走。
+      - name: 上传 deb
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f-hamlog-deb
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 写任务摘要
+        if: always()
+        run: |
+          {
+            echo "## F HamLog deb"
+            echo
+            if [ -f "dist/$DEB_FILE" ]; then
+              echo "- 文件：\`$DEB_FILE\`"
+              echo "- 大小：$(du -h "dist/$DEB_FILE" | cut -f1)"
+              echo "- 安装大小：$(du -sh build-deb/f-hamlog 2>/dev/null | cut -f1)"
+              echo "- sha256：\`$(sha256sum "dist/$DEB_FILE" | cut -d' ' -f1)\`"
+              echo
+              echo "安装：\`sudo apt install ./$DEB_FILE\`，然后从菜单启动或用 \`f-hamlog\`。"
+            else
+              echo '- 本次没有产出 deb（前面的步骤失败了，看日志）'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
