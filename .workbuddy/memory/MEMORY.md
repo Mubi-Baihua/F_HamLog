@@ -93,3 +93,4 @@
 - CI 的 pip 不许碰中文输出：`PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8` / `PIP_PROGRESS_BAR=off`。
 - `.iss` 的 `[Files]` 必须跟上数据文件名（种子 `main.fhla`，`Check: NeedSeedMainFhla`）。
 - 合并 `file/`：`.tle` 取更完整一侧；`m_xml.txt` 只差 `sat_last_update` 取较新；`memory/*.md` 全保留。
+- 发布后自动推站点更新清单（`.github/scripts/publish_site_manifest.ps1`）：把 `<版本号> <Release 安装包直链>` 写进 `Mubi-Baihua/mubi-baihua.github.io` 的 `f_hamlog_check_update.txt`（Secret `SITE_PUSH_TOKEN`，对站点仓库 Contents: Read and write，**在 GitHub 网页手动添加**）；`draft=false` 在 release 作业直接写，`draft=true` 在 `release: published` 事件作业 `sync_site_manifest` 补写；GITHUB_TOKEN 建的 Release 不触发事件。缺 Secret/失败只告警 + 摘要。

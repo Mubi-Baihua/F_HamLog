@@ -12,6 +12,14 @@ name: 发布 F HamLog（Nuitka → Inno Setup → Releases）
 #      注：自 2.8.0 起不再生成「兼容版」zip（解压即用包），仓库体积与构建时长都省一半。
 #      默认发布为**草稿**，确认无误后在 Releases 页面手动点击发布
 #      说明内容留空，由作者在 Releases 页面手动填写
+#   5. 把最新下载链接推送到站点仓库 Mubi-Baihua/mubi-baihua.github.io 的
+#      f_hamlog_check_update.txt（客户端自动更新清单，格式：<版本号> <安装包直链>）
+#      · 草稿 Release 不写（附件外部还下不到）：在 Releases 页面点「发布」后，
+#        由本文件的 release: published 作业（sync_site_manifest）补写；
+#      · 提交后 Cloudflare Pages 自动重建，通常 1 分钟内生效；
+#      · 需要仓库 Secret SITE_PUSH_TOKEN（fine-grained PAT，仅授权站点仓库
+#        Contents: Read and write），在仓库 Settings → Secrets and variables → Actions
+#        手动添加（Secret 只存 GitHub 侧，不进公开仓库）。
 #
 # 另见 preview.yml：每次提交自动打包为「预览版」并只上传 Artifact，不写分支、不发 Release。
 #
@@ -52,6 +60,13 @@ on:
   # 详见末尾 warm_cache 作业的注释。
   schedule:
     - cron: '0 20 */3 * *'
+  # 草稿 Release 在 Releases 页面手动点「发布」时触发：补写站点更新清单。
+  # 为什么不能只靠创建 Release 时写：Run workflow 默认 draft=true，草稿的附件外部
+  # 还下不到，写进清单会让客户端拿到 404；等作者点发布时事件才会来。
+  # （用 GITHUB_TOKEN 创建的 Release 不会触发本事件，所以 draft=false 那条路在
+  #   下面的 release 作业里直接写清单，不走本作业。）
+  release:
+    types: [published]
 
 # 同一分支只保留最新一次发布流程，避免同时写 Releases
 concurrency:
@@ -71,6 +86,10 @@ env:
   PYTHONIOENCODING: 'utf-8'
   PIP_PROGRESS_BAR: 'off'
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  # 站点仓库与更新清单（改这几个变量就能换托管位置；与 Mutton_Supply_Chain_MS 同一套做法）
+  SITE_REPO: Mubi-Baihua/mubi-baihua.github.io
+  SITE_BRANCH: main
+  SITE_UPDATE_FILE: f_hamlog_check_update.txt
 
 jobs:
   release:
@@ -652,7 +671,87 @@ jobs:
             $summary.Add('')
             $summary.Add('- 已按 `commit_artifacts=false` 跳过：产物只在 Release 附件里，仓库分支未改动')
           }
+          if ($isDraft) {
+            $summary.Add('')
+            $summary.Add('### 站点更新清单')
+            $summary.Add('')
+            $summary.Add('- 草稿暂不推送（附件外部还下不到）；在 Releases 页面点「发布」后，`release: published` 作业会自动写入')
+          }
           [System.IO.File]::AppendAllLines($env:GITHUB_STEP_SUMMARY, $summary.ToArray(), (New-Object System.Text.UTF8Encoding $false))
+
+      # ------------------------------------------------------------------
+      # 6. 把最新下载链接推送到站点仓库（客户端自动更新清单）
+      # ------------------------------------------------------------------
+      # 清单内容一行两段：<版本号> <安装包直链>，与站点仓库里现有的
+      # f_hamlog_check_update.txt 完全同格式；客户端 check_update.py 从
+      # https://mubi-baihua.pages.dev/f_hamlog_check_update.txt 读取。
+      # 直链指向本仓库 Release 附件（F.HamLog.<display>.setup.exe）。
+      # 草稿不写：draft=true 时跳过本步，等手动发布后由 sync_site_manifest 作业补写。
+      # 缺 Secret / 推送失败只在摘要里告警，不回滚已经发出去的 Release。
+      - name: 更新站点更新清单
+        env:
+          SITE_TOKEN: ${{ secrets.SITE_PUSH_TOKEN }}
+          IN_DRAFT: ${{ inputs.draft }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (([string]$env:IN_DRAFT).Trim().ToLower() -eq 'true') {
+            Write-Host '当前为草稿 Release，跳过站点更新清单（在 Releases 页面点「发布」后由 sync_site_manifest 作业补写）'
+            exit 0
+          }
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:VERSION/$env:ASSET_SETUP"
+          & (Join-Path $env:GITHUB_WORKSPACE '.github\scripts\publish_site_manifest.ps1') `
+            -Version $env:VERSION -Url $url
+
+  # ----------------------------------------------------------------------------
+  # 草稿 Release 正式发布后：把最新下载链接写进站点仓库
+  # ----------------------------------------------------------------------------
+  # 只在「release: published」触发；workflow_dispatch 时 github.event_name 不匹配，自动跳过。
+  # 触发时机：作者在 Releases 页面把草稿点「发布」；人工操作不是 GITHUB_TOKEN 发的，
+  # 事件会正常触发（draft=false 时 GITHUB_TOKEN 建的 Release 事件被 GitHub 抑制，
+  # 但那条路已在 release 作业第 6 步直接写清单）。
+  # 只认正式 Release（preview 不发 Release，pre-release 也不该进自动更新清单）。
+  sync_site_manifest:
+    name: 同步站点更新清单
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出工作流脚本（只取 .github，避免拉整个仓库）
+        uses: actions/checkout@v4
+        with:
+          # 固定取默认分支的最新脚本：草稿可能是旧提交建的，tag 里未必有本脚本
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          sparse-checkout: |
+            .github
+          sparse-checkout-cone-mode: true
+
+      - name: 解析 Release 附件并更新站点清单
+        shell: pwsh
+        env:
+          SITE_TOKEN: ${{ secrets.SITE_PUSH_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ASSETS: ${{ toJSON(github.event.release.assets) }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = ([string]$env:RELEASE_TAG).Trim() -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+(\.\d+)*$') {
+            throw "Release tag 不是正式版本号：$env:RELEASE_TAG"
+          }
+          $assets = @()
+          foreach ($a in ($env:RELEASE_ASSETS | ConvertFrom-Json)) { $assets += $a }
+          # 与「解析版本号与产物名称」的 ASSET_SETUP 命名一致：
+          #   版本号 2.10.0 → display 2.10 → F.HamLog.2.10.setup.exe
+          $setup = @($assets | Where-Object { $_.name -match '^F\.HamLog\..*\.setup\.exe$' }) | Select-Object -First 1
+          if (-not $setup) {
+            Write-Host 'Release 附件列表：'
+            $assets | ForEach-Object { Write-Host "  $($_.name)" }
+            throw "Release $env:RELEASE_TAG 里找不到安装包附件（F.HamLog.*.setup.exe）"
+          }
+          Write-Host "安装包附件：$($setup.name)"
+          & .github/scripts/publish_site_manifest.ps1 `
+            -Version $version -Url ([string]$setup.browser_download_url)
 
   # ----------------------------------------------------------------------------
   # 构建缓存续期（只由定时任务触发：不发版、不打包、不动 git）
