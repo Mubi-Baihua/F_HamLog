@@ -93,3 +93,4 @@
 - CI 的 pip 不许碰中文输出：`PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8` / `PIP_PROGRESS_BAR=off`。
 - `.iss` 的 `[Files]` 必须跟上数据文件名（种子 `main.fhla`，`Check: NeedSeedMainFhla`）。
 - 合并 `file/`：`.tle` 取更完整一侧；`m_xml.txt` 只差 `sat_last_update` 取较新；`memory/*.md` 全保留。
+- 发布后自动推站点更新清单（`.github/scripts/publish_site_manifest.ps1`）：目标固定 `Mubi-Baihua/mubi-baihua.github.io` 分支 `main` 根目录 `f_hamlog_check_update.txt`，内容 `<版本号> <Release 安装包直链>`；Secret `SITE_PUSH_TOKEN` 网页手动加。`workflow_dispatch` 布尔勾选：`auto_release_notes`（默认勾，生成「更新内容+重要提示」日志，compare 上次正式 Release…HEAD，过滤 merge/bot，时间 UTC+8）、`push_site_manifest`（默认勾）、`no_draft`（默认勾 = 直接正式发布，不勾才存草稿）。非草稿且勾选直写；草稿手动发布后 `release: published` 作业 `sync_site_manifest` 补写（GITHUB_TOKEN 建的 Release 不触发事件）；草稿时取消推送靠说明里的 `<!-- f_hamlog:skip-site-manifest -->` 标记让该作业跳过。缺 Secret/失败只告警 + 摘要。

@@ -10,8 +10,31 @@ name: 发布 F HamLog（Nuitka → Inno Setup → Releases）
 #      ⚠️ 可用输入 commit_artifacts=false 跳过这一步（只发 Release，不动 git）
 #   4. 发布到 Releases（tag = __init__.py 的版本号；附件 = 安装包 + 远程日志服务端）
 #      注：自 2.8.0 起不再生成「兼容版」zip（解压即用包），仓库体积与构建时长都省一半。
-#      默认发布为**草稿**，确认无误后在 Releases 页面手动点击发布
-#      说明内容留空，由作者在 Releases 页面手动填写
+#      · 勾选 auto_release_notes（默认勾选）：自动填写标题（F HamLog <display>(<version>)）
+#        与发布日志，格式沿用以往 Release：
+#          ### 更新内容
+#          1. <提交标题>（<提交人>，<提交时间 UTC+8>）
+#          ...（自上一次正式发布到当前提交之间的全部提交，过滤合并提交与 bot 的打包提交）
+#          ---
+#          ### 重要提示
+#          2.2.0以上版本支持覆盖安装，自动保留原有数据。但仍建议在安装前手动备份默认通联日志。
+#        取消勾选：说明留空，由作者在 Releases 页面手动填写（标题 = tag）。
+#      · 默认「不发布草稿」（no_draft 勾选，直接正式发布）；取消勾选才对存为草稿，
+#        之后到 Releases 页面确认无误再手动点击发布。
+#   5. 勾选 push_site_manifest（默认勾选）：把最新下载链接推到站点仓库更新清单
+#       目标仓库：Mubi-Baihua/mubi-baihua.github.io
+#       目标分支：main
+#       目标文件：f_hamlog_check_update.txt（仓库根目录）
+#       写入内容：<版本号> <安装包直链>
+#       客户端读取：https://mubi-baihua.pages.dev/f_hamlog_check_update.txt
+#      · 草稿不写（附件外部还下不到）：在 Releases 页面点「发布」后，
+#        由本文件的 release: published 作业（sync_site_manifest）补写；
+#        若创建草稿时就取消勾选，会在说明末尾埋 <!-- f_hamlog:skip-site-manifest -->，
+#        手动发布后也不会自动写；
+#      · 提交后 Cloudflare Pages 自动重建，通常 1 分钟内生效；
+#      · 需要仓库 Secret SITE_PUSH_TOKEN（fine-grained PAT，仅授权站点仓库
+#        Contents: Read and write），在仓库 Settings → Secrets and variables → Actions
+#        手动添加（Secret 只存 GitHub 侧，不进公开仓库）。
 #
 # 另见 preview.yml：每次提交自动打包为「预览版」并只上传 Artifact，不写分支、不发 Release。
 #
@@ -33,18 +56,31 @@ on:
         description: '随版本发布的远程日志服务端（相对仓库根目录）'
         required: false
         default: 'src/F_HamLog_Remote_Log_Server_2.0.0/dist/F_HamLog_Remote_Log_Server_2.0.0.exe'
-      draft:
-        description: '是否发布为草稿（true / false）'
+      no_draft:
+        description: '不发布草稿（勾选 = 直接正式发布；不勾 = 先存为草稿，之后到 Releases 页面手动发布）'
         required: false
-        default: 'true'
+        type: boolean
+        default: true
       commit_artifacts:
-        description: '是否把安装包提交回运行分支（false = 只发 Release，不动 git）'
+        description: '把安装包提交回运行分支（不勾 = 只发 Release，不动 git）'
         required: false
-        default: 'false'
+        type: boolean
+        default: false
       upload_debug_artifact:
-        description: '是否额外上传 main.dist 构建产物（调试用，会明显变慢）'
+        description: '额外上传 main.dist 构建产物（调试用，会明显变慢）'
         required: false
-        default: 'false'
+        type: boolean
+        default: false
+      auto_release_notes:
+        description: '自动填写发布日志（更新内容 = 自上次发布到现在的全部提交，含提交人与提交时间）'
+        required: false
+        type: boolean
+        default: true
+      push_site_manifest:
+        description: '把最新下载地址推送到站点更新清单（mubi-baihua.github.io 的 f_hamlog_check_update.txt）'
+        required: false
+        type: boolean
+        default: true
   # 定时任务**不发版**，只干一件事：把正式版的 Nuitka 构建缓存「续期」一次。
   # GitHub 的 Actions 缓存 7 天无人访问就自动删除，而两次发布往往隔一两周 ——
   # 缓存一没，下次发布就是 Nuitka 全量重编（实测 41 分钟，命中缓存只需 8~12 分钟）。
@@ -52,6 +88,13 @@ on:
   # 详见末尾 warm_cache 作业的注释。
   schedule:
     - cron: '0 20 */3 * *'
+  # 草稿 Release 在 Releases 页面手动点「发布」时触发：补写站点更新清单。
+  # 为什么不能只靠创建 Release 时写：若 no_draft 取消勾选（存为草稿），草稿的附件外部
+  # 还下不到，写进清单会让客户端拿到 404；等作者点发布时事件才会来。
+  # （用 GITHUB_TOKEN 创建的 Release 不会触发本事件，所以 no_draft=true 那条路在
+  #   下面的 release 作业里直接写清单，不走本作业。）
+  release:
+    types: [published]
 
 # 同一分支只保留最新一次发布流程，避免同时写 Releases
 concurrency:
@@ -71,6 +114,10 @@ env:
   PYTHONIOENCODING: 'utf-8'
   PIP_PROGRESS_BAR: 'off'
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  # 站点仓库与更新清单（改这几个变量就能换托管位置；与 Mutton_Supply_Chain_MS 同一套做法）
+  SITE_REPO: Mubi-Baihua/mubi-baihua.github.io
+  SITE_BRANCH: main
+  SITE_UPDATE_FILE: f_hamlog_check_update.txt
 
 jobs:
   release:
@@ -455,7 +502,7 @@ jobs:
 
       # 放在打包之后，避免为「调试用」白等十几分钟
       - name: 上传构建产物（调试用）
-        if: ${{ inputs.upload_debug_artifact == 'true' }}
+        if: ${{ inputs.upload_debug_artifact }}
         uses: actions/upload-artifact@v4
         with:
           name: F-HamLog-dist
@@ -514,9 +561,9 @@ jobs:
       # ------------------------------------------------------------------
       # 由 workflow_dispatch 的 commit_artifacts 控制：填 false 就只发 Release，
       # 不往分支里塞 130MB+ 的二进制（仓库会越滚越大，也省一次可能与开发冲突的推送）。
-      # 注意 gates 用的是字符串比较：inputs 一律是字符串，别写成 inputs.commit_artifacts == true。
+      # 注意 gates 用的是布尔值：inputs 在 workflow_dispatch 里已声明为 type: boolean。
       - name: 提交产物到运行分支
-        if: ${{ inputs.commit_artifacts == 'true' }}
+        if: ${{ inputs.commit_artifacts }}
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -590,20 +637,134 @@ jobs:
             Write-Host ("附件：{0}（{1} MB）" -f $_.Name, [math]::Round($_.Length / 1MB, 1))
           }
 
+      # ------------------------------------------------------------------
+      # 4b. 自动生成发布日志（勾选 auto_release_notes 时，默认勾选）
+      # ------------------------------------------------------------------
+      # 版式参照以往 Release：
+      #   ### 更新内容
+      #   1. <提交标题>（<提交人>，<提交时间>）
+      #   ---
+      #   ### 重要提示
+      #   2.2.0以上版本支持覆盖安装，自动保留原有数据。但仍建议在安装前手动备份默认通联日志。
+      # 「更新内容」= 上一次正式发布（排除草稿/预发布/当前 tag）到 GITHUB_SHA 之间的全部提交。
+      # 用 GitHub compare API 取（本地检出是 depth=1 且稀疏，没有历史）；合并提交与 bot 的
+      # 「打包 <版本> [skip ci]」提交不算更新内容。时间统一显示为北京时间（UTC+8）。
+      - name: 生成发布日志
+        if: ${{ inputs.auto_release_notes }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY
+          $head = $env:GITHUB_SHA
+          $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+
+          function Format-CommitTime([string]$iso) {
+            try {
+              return ([DateTimeOffset]::Parse($iso)).ToOffset([TimeSpan]::FromHours(8)).ToString('yyyy-MM-dd HH:mm')
+            } catch { return $iso }
+          }
+
+          # 1) 找上一次正式发布（排除草稿、预发布、当前版本自己）
+          $raw = (gh api "repos/$repo/releases?per_page=100" | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw '读取 Release 列表失败' }
+          $releases = @()
+          foreach ($r in ($raw | ConvertFrom-Json)) { $releases += $r }
+          $prev = @($releases | Where-Object {
+              (-not $_.draft) -and (-not $_.prerelease) -and ([string]$_.tag_name -ne [string]$env:VERSION)
+            } | Sort-Object -Property published_at -Descending) | Select-Object -First 1
+
+          # 2) 取提交
+          $commits = @()
+          if ($prev) {
+            $base = [string]$prev.tag_name
+            $rangeDesc = "自上一次发布 $base 到 $env:VERSION"
+            # ⚠️ 末尾必须写 ${head}：$head?per_page 会被 PowerShell 当成一个变量名
+            $rawCmp = (gh api "repos/$repo/compare/$([Uri]::EscapeDataString($base))...${head}?per_page=100" | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw "读取提交区间 $base...$head 失败" }
+            $cmp = $rawCmp | ConvertFrom-Json
+            $commits = @($cmp.commits)
+            if ([int]$cmp.total_commits -gt $commits.Count) {
+              Write-Host "::warning::区间内共有 $($cmp.total_commits) 个提交，只取到前 $($commits.Count) 个"
+            }
+          } else {
+            $rangeDesc = '尚无历史正式发布，列出最近提交'
+            $rawLog = (gh api "repos/$repo/commits?sha=${head}&per_page=100" | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw '读取提交历史失败' }
+            $commits = @($rawLog | ConvertFrom-Json)
+          }
+
+          # 3) 逐条生成「更新内容」（跳过合并提交与 bot 回写安装包的提交）
+          $lines = New-Object System.Collections.Generic.List[string]
+          $n = 0
+          foreach ($c in $commits) {
+            if (@($c.parents).Count -gt 1) { continue }
+            $subject = ((([string]$c.commit.message) -split "`r?`n") | Select-Object -First 1).Trim()
+            if ([string]::IsNullOrWhiteSpace($subject)) { continue }
+            if ($subject -match '^打包\s+\S+\s+\[skip ci\]$') { continue }
+            if ([string]$c.commit.author.name -eq 'github-actions[bot]') { continue }
+            $n++
+            $who = ([string]$c.commit.author.name).Trim()
+            $when = Format-CommitTime ([string]$c.commit.author.date)
+            $lines.Add(("{0}. {1}（{2}，{3}）" -f $n, $subject, $who, $when))
+          }
+
+          # 4) 按以往 Release 的版式拼正文
+          $sb = New-Object System.Text.StringBuilder
+          [void]$sb.AppendLine('### 更新内容')
+          if ($lines.Count -gt 0) {
+            foreach ($l in $lines) { [void]$sb.AppendLine($l) }
+          } else {
+            [void]$sb.AppendLine('（本次发布没有新的提交记录）')
+          }
+          [void]$sb.AppendLine('')
+          [void]$sb.AppendLine('---')
+          [void]$sb.AppendLine('')
+          [void]$sb.AppendLine('### 重要提示')
+          [void]$sb.AppendLine('2.2.0以上版本支持覆盖安装，自动保留原有数据。但仍建议在安装前手动备份默认通联日志。')
+          $body = $sb.ToString().TrimEnd() + "`n"
+
+          $notesPath = Join-Path $env:RUNNER_TEMP 'f_hamlog_release_notes.md'
+          [System.IO.File]::WriteAllText($notesPath, $body, $utf8NoBom)
+          [System.IO.File]::AppendAllLines($env:GITHUB_ENV, [string[]]@("RELEASE_NOTES_FILE=$notesPath"), $utf8NoBom)
+
+          Write-Host "发布日志已生成：$rangeDesc，共 $($lines.Count) 条提交"
+          Write-Host '--- 发布日志预览 ---'
+          Write-Host $body
+
+          $sum = New-Object System.Collections.Generic.List[string]
+          $sum.Add('')
+          $sum.Add('### 自动生成的发布日志')
+          $sum.Add('')
+          $sum.Add("- 区间：$rangeDesc")
+          $sum.Add("- 提交数：$($lines.Count)")
+          $sum.Add('')
+          $sum.Add('```markdown')
+          $sum.Add($body.TrimEnd())
+          $sum.Add('```')
+          [System.IO.File]::AppendAllLines($env:GITHUB_STEP_SUMMARY, $sum.ToArray(), $utf8NoBom)
+
       - name: 发布到 Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IN_DRAFT: ${{ inputs.draft }}
+          IN_NO_DRAFT: ${{ inputs.no_draft }}
           IN_COMMIT: ${{ inputs.commit_artifacts }}
+          IN_NOTES: ${{ inputs.auto_release_notes }}
+          IN_PUSH: ${{ inputs.push_site_manifest }}
         run: |
           $ErrorActionPreference = 'Stop'
           $repo   = $env:GITHUB_REPOSITORY
           $tag    = $env:VERSION
           $assets = (Get-ChildItem (Join-Path $env:GITHUB_WORKSPACE 'release_assets') -File).FullName
-          $isDraft = ([string]$Env:IN_DRAFT).Trim().ToLower() -eq 'true'
-
-          # 说明内容留空（由作者在 Releases 页面手动填写）：
-          # 不传 --title / --notes / --generate-notes，标题即 tag，正文为空。
+          $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+          $noDraft = ([string]$Env:IN_NO_DRAFT).Trim().ToLower() -eq 'true'
+          $isDraft = -not $noDraft
+          $autoNotes = ([string]$Env:IN_NOTES).Trim().ToLower() -eq 'true'
+          $pushManifest = ([string]$Env:IN_PUSH).Trim().ToLower() -eq 'true'
+          # 草稿阶段就取消推送时，把这个隐藏标记埋进说明：之后手动点「发布」触发
+          # sync_site_manifest 时据此跳过写入（HTML 注释在 Release 页面不可见）
+          $skipMarker = '<!-- f_hamlog:skip-site-manifest -->'
+          $notesWritten = $false
 
           gh release view $tag -R $repo --json tagName *> $null
           if ($LASTEXITCODE -eq 0) {
@@ -611,15 +772,46 @@ jobs:
             Write-Host "Release $tag 已存在：覆盖同名附件（标题与说明保持不变）"
             gh release upload $tag $assets -R $repo --clobber
             if ($LASTEXITCODE -ne 0) { throw '上传附件失败' }
+            if ($isDraft -and (-not $pushManifest)) {
+              $existingBody = [string](gh release view $tag -R $repo --json body --jq .body)
+              if (-not $existingBody.Contains($skipMarker)) {
+                if ([string]::IsNullOrWhiteSpace($existingBody)) { $newBody = $skipMarker + "`n" }
+                else { $newBody = $existingBody.TrimEnd() + "`n`n" + $skipMarker + "`n" }
+                $tmpBody = Join-Path $env:RUNNER_TEMP 'f_hamlog_release_body.md'
+                [System.IO.File]::WriteAllText($tmpBody, $newBody, $utf8NoBom)
+                gh release edit $tag -R $repo --notes-file $tmpBody
+                if ($LASTEXITCODE -ne 0) { throw '写入「不推送」标记失败' }
+                Write-Host '已把「不推送下载地址」标记补进现有草稿说明（隐藏注释，不影响可见内容）'
+              }
+            }
           } else {
-            Write-Host "创建 Release：$tag（说明留空，待手动填写）"
             $createArgs = @('release', 'create', $tag) + $assets + @(
               '-R', $repo,
               '--target', $env:GITHUB_SHA
             )
+            if ($autoNotes) {
+              $notesFile = [string]$env:RELEASE_NOTES_FILE
+              if ([string]::IsNullOrWhiteSpace($notesFile) -or -not (Test-Path $notesFile)) {
+                throw '已勾选自动填写发布日志，但找不到生成的发布日志文件（生成发布日志步骤应已失败）'
+              }
+              $bodyText = [System.IO.File]::ReadAllText($notesFile, [System.Text.Encoding]::UTF8)
+              if ($isDraft -and (-not $pushManifest)) {
+                $bodyText = $bodyText.TrimEnd() + "`n`n" + $skipMarker + "`n"
+              }
+              $tmpNotes = Join-Path $env:RUNNER_TEMP 'f_hamlog_release_body.md'
+              [System.IO.File]::WriteAllText($tmpNotes, $bodyText, $utf8NoBom)
+              $createArgs += @('--title', $env:RELEASE_TITLE, '--notes-file', $tmpNotes)
+              Write-Host "创建 Release：$tag（自动填写标题与发布日志）"
+            } else {
+              if ($isDraft -and (-not $pushManifest)) {
+                $createArgs += @('--notes', $skipMarker)
+              }
+              Write-Host "创建 Release：$tag（说明留空，待手动填写）"
+            }
             if ($isDraft) { $createArgs += '--draft' }
             gh @createArgs
             if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败（退出码 $LASTEXITCODE）" }
+            $notesWritten = $autoNotes
           }
 
           $url = (gh release view $tag -R $repo --json url --jq .url)
@@ -627,7 +819,13 @@ jobs:
           if ($isDraft) {
             Write-Host '当前为草稿：请到 Releases 页面确认无误后手动点击发布。'
           }
-          Write-Host '请到 Releases 页面手动填写说明内容。'
+          if ($notesWritten) {
+            Write-Host '发布日志已自动填写。'
+          } elseif ($autoNotes) {
+            Write-Host 'Release 已存在：保留原有标题与说明，未重新生成发布日志。'
+          } else {
+            Write-Host '未勾选自动填写发布日志：请到 Releases 页面手动填写说明内容。'
+          }
 
           # 逐行构建，避免嵌套数组被 [string[]] 拼接成一行
           $summary = New-Object System.Collections.Generic.List[string]
@@ -637,7 +835,13 @@ jobs:
           $summary.Add("- Release：$url")
           $summary.Add("- 草稿：$isDraft")
           $summary.Add("- 提交：``$env:GITHUB_SHA``")
-          $summary.Add('- 说明内容：留空，待手动填写')
+          if ($notesWritten) {
+            $summary.Add('- 说明内容：自动填写（更新内容 = 自上一次发布至今的提交，含提交人与提交时间）')
+          } elseif ($autoNotes) {
+            $summary.Add('- 说明内容：Release 已存在，保留原有说明未覆盖')
+          } else {
+            $summary.Add('- 说明内容：未自动填写（取消勾选 auto_release_notes），待手动填写')
+          }
           $summary.Add('')
           $summary.Add('### 已上传附件')
           $summary.Add('')
@@ -650,9 +854,114 @@ jobs:
           } else {
             $summary.Add('### 未回写到运行分支')
             $summary.Add('')
-            $summary.Add('- 已按 `commit_artifacts=false` 跳过：产物只在 Release 附件里，仓库分支未改动')
+            $summary.Add('- 已取消勾选「提交安装包回运行分支」：产物只在 Release 附件里，仓库分支未改动')
           }
-          [System.IO.File]::AppendAllLines($env:GITHUB_STEP_SUMMARY, $summary.ToArray(), (New-Object System.Text.UTF8Encoding $false))
+          $summary.Add('')
+          $summary.Add('### 站点更新清单（下载地址推送）')
+          $summary.Add('')
+          $summary.Add('- 目标：`Mubi-Baihua/mubi-baihua.github.io` / 分支 `main` / 文件 `f_hamlog_check_update.txt`')
+          if (-not $pushManifest) {
+            $summary.Add('- 已取消勾选「推送下载地址」：本次不推送')
+          } elseif ($isDraft) {
+            $summary.Add('- 当前为草稿：暂不推送（附件外部还下不到）；在 Releases 页面点「发布」后，`release: published` 作业会自动写入')
+          } else {
+            $summary.Add('- 将在下一步写入：`<版本号> <安装包直链>`')
+          }
+          [System.IO.File]::AppendAllLines($env:GITHUB_STEP_SUMMARY, $summary.ToArray(), $utf8NoBom)
+
+      # ------------------------------------------------------------------
+      # 6. 把最新下载链接推送到站点仓库（客户端自动更新清单）
+      # ------------------------------------------------------------------
+      # 清单内容一行两段：<版本号> <安装包直链>，与站点仓库里现有的
+      # f_hamlog_check_update.txt 完全同格式；客户端 check_update.py 从
+      # https://mubi-baihua.pages.dev/f_hamlog_check_update.txt 读取。
+      # 推送目标：仓库 Mubi-Baihua/mubi-baihua.github.io / 分支 main / 根目录
+      # f_hamlog_check_update.txt（由 .github/scripts/publish_site_manifest.ps1 提交）。
+      # 直链指向本仓库 Release 附件（F.HamLog.<display>.setup.exe）。
+      # 只有勾选 push_site_manifest（默认勾选）才执行；草稿时本步跳过，等手动发布后
+      # 由 sync_site_manifest 作业补写。缺 Secret / 推送失败只在摘要里告警，不回滚 Release。
+      - name: 更新站点更新清单
+        if: ${{ inputs.push_site_manifest }}
+        env:
+          SITE_TOKEN: ${{ secrets.SITE_PUSH_TOKEN }}
+          IN_NO_DRAFT: ${{ inputs.no_draft }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host '推送目标：仓库 Mubi-Baihua/mubi-baihua.github.io（分支 main）→ 文件 f_hamlog_check_update.txt'
+          if (([string]$env:IN_NO_DRAFT).Trim().ToLower() -ne 'true') {
+            Write-Host '当前为草稿 Release，跳过站点更新清单（在 Releases 页面点「发布」后由 sync_site_manifest 作业补写）'
+            exit 0
+          }
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:VERSION/$env:ASSET_SETUP"
+          Write-Host "写入内容：$env:VERSION $url"
+          & (Join-Path $env:GITHUB_WORKSPACE '.github\scripts\publish_site_manifest.ps1') `
+            -Version $env:VERSION -Url $url
+
+  # ----------------------------------------------------------------------------
+  # 草稿 Release 正式发布后：把最新下载链接写进站点仓库
+  # ----------------------------------------------------------------------------
+  # 只在「release: published」触发；workflow_dispatch 时 github.event_name 不匹配，自动跳过。
+  # 触发时机：作者在 Releases 页面把草稿点「发布」；人工操作不是 GITHUB_TOKEN 发的，
+  # 事件会正常触发（非草稿 no_draft=true 时 GITHUB_TOKEN 建的 Release 事件被抑制，
+  # 但那条路已在 release 作业第 6 步直接写清单）。
+  # 只认正式 Release（preview 不发 Release，pre-release 也不该进自动更新清单）。
+  # 如果创建草稿时没勾选「推送到下载地址」，说明末尾带有隐藏标记
+  # <!-- f_hamlog:skip-site-manifest -->，本作业识别到就跳过，不改站点清单。
+  sync_site_manifest:
+    name: 同步站点更新清单
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出工作流脚本（只取 .github，避免拉整个仓库）
+        uses: actions/checkout@v4
+        with:
+          # 固定取默认分支的最新脚本：草稿可能是旧提交建的，tag 里未必有本脚本
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          sparse-checkout: |
+            .github
+          sparse-checkout-cone-mode: true
+
+      - name: 解析 Release 附件并更新站点清单
+        shell: pwsh
+        env:
+          SITE_TOKEN: ${{ secrets.SITE_PUSH_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ASSETS: ${{ toJSON(github.event.release.assets) }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 创建草稿时取消了「推送到下载地址」：说明里带隐藏标记，跳过写入
+          if (([string]$env:RELEASE_BODY).Contains('<!-- f_hamlog:skip-site-manifest -->')) {
+            Write-Host '该 Release 创建时未勾选「推送下载地址」，跳过站点更新清单写入'
+            $skipSummary = @(
+              '',
+              '### 站点更新清单',
+              '',
+              '- 该 Release 创建时未勾选推送（发布日志带 `skip-site-manifest` 标记），已跳过写入'
+            )
+            [System.IO.File]::AppendAllLines($env:GITHUB_STEP_SUMMARY, [string[]]$skipSummary, (New-Object System.Text.UTF8Encoding $false))
+            exit 0
+          }
+          $version = ([string]$env:RELEASE_TAG).Trim() -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+(\.\d+)*$') {
+            throw "Release tag 不是正式版本号：$env:RELEASE_TAG"
+          }
+          $assets = @()
+          foreach ($a in ($env:RELEASE_ASSETS | ConvertFrom-Json)) { $assets += $a }
+          # 与「解析版本号与产物名称」的 ASSET_SETUP 命名一致：
+          #   版本号 2.10.0 → display 2.10 → F.HamLog.2.10.setup.exe
+          $setup = @($assets | Where-Object { $_.name -match '^F\.HamLog\..*\.setup\.exe$' }) | Select-Object -First 1
+          if (-not $setup) {
+            Write-Host 'Release 附件列表：'
+            $assets | ForEach-Object { Write-Host "  $($_.name)" }
+            throw "Release $env:RELEASE_TAG 里找不到安装包附件（F.HamLog.*.setup.exe）"
+          }
+          Write-Host "安装包附件：$($setup.name)"
+          & .github/scripts/publish_site_manifest.ps1 `
+            -Version $version -Url ([string]$setup.browser_download_url)
 
   # ----------------------------------------------------------------------------
   # 构建缓存续期（只由定时任务触发：不发版、不打包、不动 git）
