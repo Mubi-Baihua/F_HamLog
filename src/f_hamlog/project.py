@@ -3649,6 +3649,9 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         combo = QComboBox()
         # 标准 20 个 + 本项目自定义字段（以前是一份写死的清单 → 自定义字段搜不到）
         bind_field_combo(combo)
+        # 默认选中「对方呼号」（字段键 o_call）；若字段清单里没有它，退回第一项
+        _call_idx = combo.findData('o_call')
+        combo.setCurrentIndex(_call_idx if _call_idx >= 0 else 0)
         h1.addWidget(combo)
         dlg_layout.addLayout(h1)
 
