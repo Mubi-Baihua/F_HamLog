@@ -3711,7 +3711,7 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
 
         research_window = QMainWindow()
         # 宽度 1300 → 1350：为新增的「定位到此条」列留出空间
-        research_window.resize(1350, 600)
+        research_window.resize(1380, 600)
         research_window.setWindowTitle(f"搜索结果：{edit.text().strip()}")
         central = QWidget()
         research_window.setCentralWidget(central)

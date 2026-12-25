@@ -1,0 +1,12 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "调试 __main__.py",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/src/f_hamlog/__main__.py",
+            "console": "integratedTerminal"
+        }
+    ]
+}
