@@ -115,12 +115,35 @@ def sat_key(satrec, name=''):
     return ('num', norad_key(str(num)))
 
 
+# Alpha-5 字母表：跳过 I / O，避免与数字 1 / 0 混淆（A=10 … Z=33）
+_ALPHA5_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
+
+
+def norad_tle_field(number):
+    """把数字卫星编号编码为 TLE 第 1/2 行的 5 列编号字段。
+
+    1–99999 用 5 位前导 0；100000–339999 按 Alpha-5 编码（如 101400 → A1400）。
+    超出范围或无法解析返回空串（调用方跳过该条）。
+    """
+    try:
+        n = int(str(number).strip())
+    except (TypeError, ValueError):
+        return ''
+    if 1 <= n <= 99999:
+        return '%05d' % n
+    if 100000 <= n <= 339999:
+        return _ALPHA5_LETTERS[n // 10000 - 10] + '%04d' % (n % 10000)
+    return ''
+
+
 def norad_key(field):
     """把 TLE 第 1 行 3–7 列（NORAD 编号）规整为稳定 key。
 
     不同数据源的补位方式不同：Celestrak 用 0 补足 5 位（`1 00694U`），
     有的数据源用空格补位（`1   694U`）。两者必须视为同一颗卫星，故统一
-    去掉前导 0；启用 Alpha-5 编码（首字符为字母）时保持原样并大写。
+    去掉前导 0；启用 Alpha-5 编码（首字符为字母，如 `A1400`）时解码为
+    6 位数字编号（101400），与星历解析出的 `satnum` 保持同一形态，
+    这样最新的 6 位数编号也能正常搜索、查表与显示。
 
     同样先做 NFKC 兼容折叠，使中文输入法「全角」下打出的 ６１７８１ 等价于 61781。
     """
@@ -129,7 +152,11 @@ def norad_key(field):
         return ''
     if text.isdigit():
         return text.lstrip('0') or '0'
-    return text.upper()
+    up = text.upper()
+    if (len(up) == 5 and up[0] in _ALPHA5_LETTERS
+            and up[1:].isdigit()):
+        return str((_ALPHA5_LETTERS.index(up[0]) + 10) * 10000 + int(up[1:]))
+    return up
 
 
 def merge_update_satellites(existing, incoming):
@@ -1159,7 +1186,9 @@ def fetch_amateur_tle(cache_path=TLE_CACHE, force=False, timeout=20,
     """
     if (not force) and os.path.exists(cache_path):
         with open(cache_path, 'r', encoding='utf-8') as f:
-            return f.read()
+            text = f.read()
+        _auto_update_sat_name_dict(cache_path, text)
+        return text
 
     def report(message):
         if progress is not None:
@@ -1235,7 +1264,23 @@ def fetch_amateur_tle(cache_path=TLE_CACHE, force=False, timeout=20,
     os.makedirs(os.path.dirname(cache_path) or '.', exist_ok=True)
     with open(cache_path, 'w', encoding='utf-8') as f:
         f.write(data)
+    _auto_update_sat_name_dict(cache_path, data)
     return data
+
+
+def _auto_update_sat_name_dict(cache_path, tle_text):
+    """星历下载/读取后自动生成卫星名称映射文件（仅针对默认缓存路径）。
+
+    只更新「应用自己的星历缓存」对应的映射；测试用临时缓存路径时不动映射文件。
+    任何异常都静默忽略——映射文件缺失时各窗口只是按星历原名显示。
+    """
+    try:
+        default_cache = app_path('file/amateur.tle')
+        if os.path.abspath(cache_path) != os.path.abspath(default_cache):
+            return 0
+        return update_sat_name_dict_from_tle(tle_text)
+    except Exception:
+        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -1384,12 +1429,15 @@ def _iter_csv_tle_records(lines, colmap):
             continue                    # 单行畸形：跳过继续
         if not row or len(row) <= need:
             continue
-        # 卫星编号（TLE 场 5 位、补前导 0）
+        # 卫星编号：TLE 编号字段固定 5 列（1–99999 → 前导 0；6 位数 → Alpha-5）
         try:
-            satnum = '%05d' % int(float(_csv_cell(row, i_norad) or ''))
+            norad_int = int(float(_csv_cell(row, i_norad) or ''))
         except (TypeError, ValueError):
             continue
-        if int(satnum) <= 0:
+        if norad_int <= 0:
+            continue
+        satnum = norad_tle_field(norad_int)
+        if not satnum:
             continue
         # 历元（ISO 8601 → YYDDD.DDDDDDDD）
         try:
@@ -1583,9 +1631,10 @@ TQSL_DICT_PATH = _resolve_data_path("file/tqsl_dict.txt")
 
 
 def load_tqsl_dict(path=TQSL_DICT_PATH):
-    """读取「卫星显示名 -> TQSL/LoTW 认可名」映射表。
+    """读取「卫星编号 → TQSL/LoTW 认可名」映射表。
 
-    文件为纯文本，每行 `显示名=TQSL名`；以 # 开头为注释，空行忽略。
+    文件为纯文本，每行 `卫星编号(NORAD ID)=TQSL名`（兼容旧版按卫星名写的键，
+    由 :func:`tqsl_sat_name` 按名称回退查找）；以 # 开头为注释，空行忽略。
     找不到文件时返回空 dict（回退为使用原始显示名）。
     每次调用都重新读取，便于用户随时编辑后即时生效。
     """
@@ -1639,11 +1688,12 @@ SAT_RADIO_DICT_PATH = _resolve_data_path("file/sat_radio_dict.txt")
 def load_sat_radio_dict(path=SAT_RADIO_DICT_PATH):
     """读取卫星转发器数据表，用于"快速记录"预填收发频率与模式。
 
-    文件为纯文本，每行 `卫星名=下行频率,上行频率,模式`；以 # 开头为注释，空行忽略。
+    文件为纯文本，每行 `卫星编号(NORAD ID)=下行频率,上行频率,模式`；以 # 开头为注释，
+    空行忽略。
     例如：
-        ISS (ZARYA)=145.800,145.990,FM
-        SO-50=436.795,145.850,FM
-    键（卫星名）需与 TLE 中的名称一致（如 ISS (ZARYA)、SO-50、AO-91）。
+        25544=145.800,145.990,FM
+        27607=436.795,145.850,FM
+    键为卫星编号（旧版按卫星名写的键仍可读取，查找时自动换算）。
 
     找不到文件或文件为空时返回空 dict；文件中的条目会覆盖同名条目。
     每次调用都重新读取，便于用户随时编辑后即时生效。
@@ -1675,6 +1725,154 @@ def load_sat_radio_dict(path=SAT_RADIO_DICT_PATH):
             "mode": mode,
         }
     return d
+
+
+# ---------------------------------------------------------------------------
+#  卫星名称映射（NORAD 编号 = 卫星显示名）
+# ---------------------------------------------------------------------------
+
+SAT_NAME_DICT_PATH = _resolve_data_path("file/sat_name_dict.txt")
+
+SAT_NAME_DICT_HEADER = (
+    '# 卫星名称映射表\n'
+    '# 格式：卫星编号(NORAD ID)=卫星名称\n'
+    '# 例如：25544=ISS (ZARYA)')
+
+# (path, mtime_ns, size) → {编号: 名称}；文件被改后自动失效
+_sat_name_dict_cache = {}
+
+
+def load_sat_name_dict(path=None):
+    """读取「卫星编号(NORAD ID) → 卫星显示名」映射表。
+
+    文件格式与转发器 / TQSL 表一致：每行 ``编号=名称``，# 开头为注释。
+    文件不存在或读取失败时返回空 dict（此时各处以星历里的原名显示）。
+    """
+    path = path or SAT_NAME_DICT_PATH
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    stamp = (path, st.st_mtime_ns, st.st_size)
+    if _sat_name_dict_cache.get('key') == stamp:
+        return dict(_sat_name_dict_cache['map'])
+    mapping = {}
+    try:
+        text = _read_text(path)
+    except Exception:
+        return {}
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith('#') or '=' not in s:
+            continue
+        key, name = s.split('=', 1)
+        key = norad_key(key)
+        name = name.strip()
+        if key and name:
+            mapping[key] = name
+    _sat_name_dict_cache['key'] = stamp
+    _sat_name_dict_cache['map'] = mapping
+    return dict(mapping)
+
+
+def update_sat_name_dict(pairs, path=None):
+    """按 (编号, 名称) 序列生成 / 更新卫星名称映射文件。
+
+    已有条目的名称一律保留（用户可能已经改过，绝不被星历原名覆盖），只把
+    映射里还没有的编号按星历名称追加进去；文件里已有的旧编号即使本次星历里
+    没有也保留不删。内容没有变化时不写盘（幂等）。返回新增条数。
+    """
+    path = path or SAT_NAME_DICT_PATH
+    try:
+        old_text = _read_text(path) if os.path.exists(path) else ''
+    except Exception:
+        old_text = ''
+    comments, order, values = [], [], {}
+    for line in old_text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith('#'):
+            comments.append(s)
+            continue
+        if '=' not in s:
+            continue
+        key, name = s.split('=', 1)
+        key = norad_key(key)
+        if not key or key in values:
+            continue
+        order.append(key)
+        values[key] = name.strip()
+    added = 0
+    for key, name in (pairs or []):
+        key = norad_key(str(key or ''))
+        name = str(name or '').strip()
+        if not key or not key.isdigit() or not name:
+            continue
+        if key not in values:
+            order.append(key)
+            values[key] = name
+            added += 1
+    header = '\n'.join(comments) if comments else SAT_NAME_DICT_HEADER
+    lines = ([header] if header else []) + ['%s=%s' % (k, values[k]) for k in order]
+    text = '\n'.join(lines) + ('\n' if lines else '')
+    if old_text and text.rstrip('\n') == old_text.rstrip('\n'):
+        return 0
+    try:
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+    except OSError:
+        return 0
+    return added
+
+
+def update_sat_name_dict_from_tle(text, path=None):
+    """从 TLE 文本（编号 + 名称行）生成 / 更新名称映射文件（不构造轨道根数）。"""
+    pairs = [(norad, name) for norad, name, _l1, _l2 in iter_tle_records(text or '')]
+    return update_sat_name_dict(pairs, path)
+
+
+def update_sat_name_dict_from_sats(sats, path=None):
+    """从 [(name, Satrec), ...] 生成 / 更新名称映射文件。"""
+    pairs = []
+    for name, sat in (sats or []):
+        try:
+            num = norad_key(str(getattr(sat, 'satnum', '') or ''))
+        except Exception:
+            num = ''
+        pairs.append((num, name))
+    return update_sat_name_dict(pairs, path)
+
+
+def apply_sat_name_map(sats, path=None):
+    """按名称映射把 [(name, Satrec), ...] 的名称替换为映射后的显示名。
+
+    同时改写 Satrec.name，使过境预测结果（predict_passes 取 satrec.name）、
+    选择窗口、地图、记录预填等所有下游都统一显示映射后的名称。
+    映射为空或未命中时保持原名不变。
+    """
+    mapping = load_sat_name_dict(path)
+    out = []
+    for name, sat in (sats or []):
+        try:
+            num = norad_key(str(getattr(sat, 'satnum', '') or ''))
+        except Exception:
+            num = ''
+        # 保留星历原名：映射被删掉/改回时能正确恢复，而不是停留在上一次的映射名
+        base = getattr(sat, '_tle_orig_name', None) or name
+        try:
+            sat._tle_orig_name = base
+        except Exception:
+            pass
+        mapped = mapping.get(num) or base
+        if mapped != name or getattr(sat, 'name', None) != mapped:
+            try:
+                sat.name = mapped
+            except Exception:
+                pass
+        out.append((mapped, sat))
+    return out
 
 
 def normalize_sat_name(name):
@@ -1744,11 +1942,29 @@ def satellite_number_map(sats):
     取不到编号时（极少见的手工数据）回退为空串，该星即不参与编号匹配，
     与 :func:`sat_key` 的兜底思路一致——但这里宁可「搜不到」也不拿名称冒充编号，
     避免按编号搜索时出现莫名其妙的命中。
+
+    .. warning::
+       返回的是「名称 → 编号」字典，**重名卫星会互相覆盖**（星历里大量未命名目标
+       都叫 ``0 OBJECT F`` 之类，却是不同编号的不同卫星）。选择窗口等需要逐行对应
+       的场景请改用 :func:`satellite_number_list`。
     """
     out = {}
     for name, sat in (sats or []):
         num = getattr(sat, 'satnum', '')
         out[name] = '' if num is None else num
+    return out
+
+
+def satellite_number_list(sats):
+    """按 ``sats`` 的原顺序返回每颗卫星的 NORAD 编号，与名称列表逐项对齐。
+
+    重名卫星（未命名碎片常同叫 ``0 OBJECT F``）各有各的编号，不能用名称做键，
+    必须和名称列表按下标一一对应，搜索与显示才不会串到同一颗星上。
+    """
+    out = []
+    for _name, sat in (sats or []):
+        num = getattr(sat, 'satnum', '')
+        out.append('' if num is None else str(num))
     return out
 
 
@@ -1855,9 +2071,11 @@ def sat_display_name(key, cache_path=None):
     if not text:
         return ''
     by_name, by_num = load_sat_index(cache_path)
-    num = norad_key(text)
-    if num not in by_num:
-        num = by_name.get(normalize_sat_name(text), '')
+    raw_num = norad_key(text)
+    num = raw_num if raw_num in by_num else by_name.get(normalize_sat_name(text), '')
+    mapped = load_sat_name_dict().get(num or raw_num)
+    if mapped:
+        return mapped
     return by_num.get(num) or text
 
 
@@ -2024,6 +2242,14 @@ def _migrate_dict_file(path):
             for old, new in _LEGACY_HEADER_FIXES:
                 if old in fixed:
                     fixed = fixed.replace(old, new)
+            # 「例如：SO-50=…」这类示例行：格式说明已改成编号口径，示例的键也要
+            # 换成卫星编号（否则用户照着示例填卫星名，键就与格式说明矛盾）。
+            if '例如：' in fixed and '=' in fixed:
+                head, sample = fixed.split('例如：', 1)
+                skey, srest = sample.split('=', 1)
+                snum = sat_number_of(skey.strip())
+                if snum and snum != skey.strip():
+                    fixed = '%s例如：%s=%s' % (head, snum, srest)
             if fixed != stripped:
                 header_fixed += 1
             out.append(fixed)

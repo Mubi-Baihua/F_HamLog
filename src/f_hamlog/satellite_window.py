@@ -11,15 +11,17 @@ satellite_window.py —— 业余卫星过境预测界面（PySide6）
 
 import os
 import datetime
+import unicodedata
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QTableWidget, QTableWidgetItem, QSpinBox, QDialog, QLineEdit,
     QDialogButtonBox, QMessageBox, QFrame, QCheckBox, QApplication,
     QAbstractItemView, QHeaderView, QScrollArea, QGroupBox, QFileDialog,
     QSizePolicy, QListWidget, QListWidgetItem, QGridLayout, QProgressBar,
-    QStyledItemDelegate, QCompleter,
+    QStyledItemDelegate, QCompleter, QStyle, QStyleOptionViewItem,
 )
-from PySide6.QtCore import Qt, QThread, Signal, QTimer
+from PySide6.QtCore import Qt, QThread, Signal, QTimer, QRect, QEvent
+from PySide6.QtGui import QFont, QFontMetrics, QPalette
 
 from f_hamlog import bg_thread
 from f_hamlog import satellite_pred as sp
@@ -32,6 +34,29 @@ TLE_CACHE = sp.app_path('file/amateur.tle')
 
 # 防止预测窗口（局部 QMainWindow）在 main() 返回后被 Python 回收
 _open_windows = []
+
+
+def autofit_table_columns(table, min_width=80, max_width=360):
+    """按内容自动设置表格各列宽度（表头与单元格取较宽者），并限制在上下限内。
+
+    供转发器 / TQSL 映射 / 地图标记点这些配置表格复用：打开时、增删行或改完单元格后
+    各调用一次，列宽随内容变化；默认的 100px 不会再截断较长的卫星名，超长内容也
+    不会把表格撑到必须横向滚动。
+    """
+    if table is None or table.columnCount() <= 0:
+        return
+    table.resizeColumnsToContents()
+    for col in range(table.columnCount()):
+        width = table.columnWidth(col)
+        if width < min_width:
+            width = min_width
+        elif width > max_width:
+            width = max_width
+        table.setColumnWidth(col, width)
+
+# 选择卫星列表每行附带的数据角色：行号与 NORAD 编号（重名卫星按行区分，不能按名称查表）
+_SAT_ROW_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+_SAT_NUM_ROLE = int(Qt.ItemDataRole.UserRole) + 2
 
 
 def _load_settings():
@@ -90,12 +115,17 @@ def _duration_str(sec):
 
 
 def _load_local_tle_names():
-    """读取本地星历中的卫星原名，供字典编辑器搜索补全。"""
+    """读取本地星历中的卫星名（已套用名称映射），供字典编辑器搜索补全。"""
     try:
         if not os.path.exists(TLE_CACHE):
             return []
         with open(TLE_CACHE, 'r', encoding='utf-8-sig') as f:
-            return [name for name, _ in sp.parse_tle_text(f.read())]
+            text = f.read()
+        names = []
+        name_map = sp.load_sat_name_dict()
+        for num, name, _l1, _l2 in sp.iter_tle_records(text):
+            names.append(name_map.get(num) or name)
+        return names
     except Exception:
         return []
 
@@ -225,6 +255,75 @@ def prompt_over_limit_selection(parent, n, limit, source_hint=''):
     return again == QMessageBox.StandardButton.Yes
 
 
+class SatelliteNumberDelegate(QStyledItemDelegate):
+    """选择卫星列表：开启「使用卫星编号搜索」时，在卫星名右侧用灰色小字显示编号。
+
+    编号存在每行的数据角色里（而不是按名称查表）：星历里重名卫星很多
+    （大量 ``0 OBJECT F``），按名称查表会让重名行全部显示同一颗星的编号。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._show_numbers = False
+
+    def set_show_numbers(self, show):
+        show = bool(show)
+        if show != self._show_numbers:
+            self._show_numbers = show
+            view = self.parent()
+            if view is not None and hasattr(view, 'viewport'):
+                view.viewport().update()
+
+    def is_showing_numbers(self):
+        return self._show_numbers
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        name = opt.text
+        number = (index.data(_SAT_NUM_ROLE) or '') if self._show_numbers else ''
+        if not number:
+            super().paint(painter, option, index)
+            return
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        full = QRect(opt.rect)
+        num_font = QFont(opt.font)
+        if num_font.pointSizeF() > 0:
+            num_font.setPointSizeF(max(6.0, num_font.pointSizeF() * 0.82))
+        else:
+            px = num_font.pixelSize()
+            num_font.setPixelSize(max(8, int(px * 0.82) if px > 0 else 9))
+        nfm = QFontMetrics(num_font)
+        num_w = nfm.horizontalAdvance(number) + 10
+        # ① 文字区域（已避开勾选框）；右侧留给灰色小号编号
+        text_rect = style.subElementRect(
+            QStyle.SubElement.SE_ItemViewItemText, opt, widget)
+        if not text_rect.isValid() or text_rect.width() <= 0:
+            text_rect = full
+        # ② 交给原生样式画整行（底色/选中态/勾选框/卫星名），只把名称按可用宽度截断：
+        #    名称的位置、间距、垂直居中全部沿用原生布局，不会因显示编号而偏移
+        opt.text = opt.fontMetrics.elidedText(
+            name, Qt.TextElideMode.ElideRight, max(0, text_rect.width() - num_w - 2))
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+        # ③ 右侧叠加灰色小号编号
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        pal = opt.palette
+        if selected:
+            num_color = theme.blend(
+                pal.color(QPalette.ColorRole.HighlightedText),
+                pal.color(QPalette.ColorRole.Highlight), 0.35)
+        else:
+            num_color = theme.hint_color(widget)
+        painter.save()
+        painter.setFont(num_font)
+        painter.setPen(num_color)
+        painter.drawText(full.adjusted(0, 0, -6, 0),
+                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                         number)
+        painter.restore()
+
+
 class SatelliteSelectDialog(QDialog):
     """从已加载卫星中勾选“自选”范围。
 
@@ -232,8 +331,10 @@ class SatelliteSelectDialog(QDialog):
     可选择「重新选择」留在对话框继续调整，或「清除所有选择」把已勾选的全部清空（需二次确认）；
     选后者时本对话框直接关闭（`reset_requested=True`），由调用方重建一个全新的选择窗口。
 
-    搜索框默认只匹配卫星名；勾选「使用卫星编号搜索」后，额外按 NORAD 编号匹配
-    （satnums 为「卫星名 → 编号」映射，缺省 None 时编号匹配不可用）。
+    搜索框默认同时匹配卫星名与 NORAD 编号（「使用卫星编号搜索」默认勾选），
+    取消勾选后只按卫星名匹配。
+    ``satnums`` 推荐传与 ``names`` 等长的编号序列（逐行对应）；也兼容旧的
+    「卫星名 → 编号」字典（仅名称唯一时可靠，重名会串号）。缺省 None 时编号匹配不可用。
 
     **勾选结果一律以卫星编号为键**（satnums 提供时）：编号跨星历改名/换源都稳定，
     调用方拿到的就是可长期保存的 `get_selected()`。取不到编号的卫星退回用名称作键；
@@ -257,9 +358,9 @@ class SatelliteSelectDialog(QDialog):
         top.addWidget(self._mk_btn('全不选', self._select_none))
         lay.addLayout(top)
 
-        # 「使用卫星编号搜索」（默认关闭）：勾选后搜索框除卫星名外，还按 NORAD 编号
+        # 「使用卫星编号搜索」（默认开启）：勾选后搜索框除卫星名外，还按 NORAD 编号
         # 匹配。TLE 名称行里通常不带编号（如 ASRTU-1 (RS64S/BJ2CR) 的编号是 61781），
-        # 因此拿编号搜之前必须先打开这个开关。
+        # 因此拿编号搜之前需要打开这个开关；默认打开，开箱即可按编号搜索。
         # 单独占一行：与搜索框挤在同一行时，开关文字会把搜索框压到只剩几十像素宽。
         self.by_number_chk = QCheckBox('使用卫星编号搜索')
 #         self.by_number_chk.setToolTip(
@@ -275,31 +376,50 @@ class SatelliteSelectDialog(QDialog):
         self.list_widget.setUpdatesEnabled(False)
         self.checks = {}
         self.items = {}
-        # 预先算好归一化名，搜索时无需反复处理（卫星数量可达数千）
-        self._norm = {n: sp.normalize_sat_name(n) for n in names}
-        # 归一化编号（NORAD）：同样预先算好。「使用卫星编号搜索」勾选后按此匹配；
-        # 调用方未提供编号表（satnums=None）时全部为空串，编号匹配自然不命中。
-        self._norm_num = {n: sp.norad_key(str((satnums or {}).get(n, '')))
-                          for n in names}
-        # 记录 (行号 → 卫星名)，过滤时按行号隐藏，避免每次反查
-        self._row_names = []
-        # 「卫星名 → 内部键」：有编号表时键用 NORAD 编号（跨星历改名/换源稳定，
-        # 保存到设置文件的就是它）；取不到编号的卫星退回用名称作键。不传 satnums
-        # （satnums=None）时键就是名称，与旧调用完全一致。
-        self._satnums = dict(satnums or {})
+        # satnums 支持两种形态：
+        #   - 与 names 等长的序列：**逐行一一对应**（推荐）。星历里有大量重名卫星
+        #     （未命名目标都叫 "0 OBJECT F"），按名称做字典会互相覆盖，导致多行
+        #     共用同一颗星的编号、搜一个编号冒出一串同名条目。
+        #   - 字典（旧调用/测试）：按名称取值，仅名称唯一时可靠。
+        raw_nums = self._resolve_numbers(names, satnums)
+        # 每行数据按行号存放，重名不再互相覆盖
+        self._all_names = list(names)
+        self._all_norm = [sp.normalize_sat_name(n) for n in self._all_names]
+        self._all_norm_num = [sp.norad_key(raw) if raw else '' for raw in raw_nums]
+        # 行内部键：有编号用编号（跨星历改名/换源稳定，保存到设置文件的就是它），
+        # 取不到编号时退回名称。不传 satnums 时全部退化为名称，与旧调用一致。
+        self._all_keys = [
+            (self._all_norm_num[i] or self._all_names[i])
+            for i in range(len(self._all_names))
+        ]
+        # 兼容旧属性（仅供外部检查/测试；内部一律按行号走 _all_* 列表）
+        self._norm = {}
+        self._norm_num = {}
         self._key_of = {}
-        for n in names:
-            raw = str(self._satnums.get(n) or '').strip()
-            self._key_of[n] = (sp.norad_key(raw) or n) if raw else n
+        for i, n in enumerate(self._all_names):
+            self._norm.setdefault(n, self._all_norm[i])
+            self._norm_num[n] = self._all_norm_num[i]
+            self._key_of[n] = self._all_keys[i]
+        # 勾选「使用卫星编号搜索」时，每行在卫星名右侧显示灰色小字编号
+        self._num_delegate = SatelliteNumberDelegate(self.list_widget)
+        self.list_widget.setItemDelegate(self._num_delegate)
+        # 显示顺序（行号列表）与可见行；重排/过滤只动这两个，不破坏逐行数据
+        self._order = []
+        self._row_names = []
+        self._item_of = []
         init = selected if isinstance(selected, set) else None
-        for n in names:
+        for rid, n in enumerate(self._all_names):
             item = QListWidgetItem(n, self.list_widget)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setData(_SAT_ROW_ROLE, rid)
+            item.setData(_SAT_NUM_ROLE, self._all_norm_num[rid])
             item.setCheckState(
                 Qt.CheckState.Checked
-                if init is None or self._key_of[n] in init
+                if init is None or self._all_keys[rid] in init
                 else Qt.CheckState.Unchecked)
             self.items[n] = item
+            self._item_of.append(item)
+            self._order.append(rid)
             self._row_names.append(n)
         self.list_widget.setUpdatesEnabled(True)
         lay.addWidget(self.list_widget)
@@ -324,7 +444,20 @@ class SatelliteSelectDialog(QDialog):
         self.search_edit.textChanged.connect(self._filter)
         self.by_number_chk.toggled.connect(self._on_number_toggled)
         self.list_widget.itemChanged.connect(self._on_item_changed)
+        # 默认勾选「使用卫星编号搜索」：直接触发一次 toggled，同步提示语/编号显示/过滤
+        self.by_number_chk.setChecked(True)
         self._filter('')         # 初始化计数显示 + 未搜索时置顶已选
+
+    @staticmethod
+    def _resolve_numbers(names, satnums):
+        """把 satnums 规整成与 names 等长的原始编号列表。"""
+        if satnums is None:
+            return [''] * len(names)
+        if isinstance(satnums, dict):
+            return [str(satnums.get(n, '') or '').strip() for n in names]
+        seq = list(satnums)
+        return [str((seq[i] if i < len(seq) else '') or '').strip()
+                for i in range(len(names))]
 
     def _on_number_toggled(self, checked):
         """「使用卫星编号搜索」开关切换：同步搜索框提示语并立即重跑一次过滤。
@@ -334,6 +467,7 @@ class SatelliteSelectDialog(QDialog):
         """
         self.search_edit.setPlaceholderText(
             '搜索卫星名或编号…' if checked else '搜索卫星名…')
+        self._num_delegate.set_show_numbers(checked)
         self._filter(self.search_edit.text())
 
     def _mk_btn(self, text, slot):
@@ -350,7 +484,7 @@ class SatelliteSelectDialog(QDialog):
         例如输入 "so50"、"so 50"、"SO-50" 都能命中 "SO-50" 与
         "SAUDISAT 1C (SO-50)"。
 
-        再叠加「使用卫星编号搜索」（默认关闭）开关：勾选后，除上面的名称匹配外，
+        再叠加「使用卫星编号搜索」（默认开启）开关：勾选后，除上面的名称匹配外，
         还按 NORAD 编号匹配（sp.sat_number_match），二者取「或」——因此
         输入 "61781" 能命中名称里根本不含编号的 "ASRTU-1 (RS64S/BJ2CR)"，
         而输入 "asrtu" 依然照常命中，勾选开关不会削减原有的名称搜索能力。
@@ -365,29 +499,30 @@ class SatelliteSelectDialog(QDialog):
         # 匹配结果（可见名列表）就地缓存，供 _visible_names / 全选·全不选复用，
         # 避免对数千颗卫星重复跑一遍 sat_name_match。
         keys = self._keys
-        norm = self._norm
         by_num = self.by_number_chk.isChecked()
-        norm_num = self._norm_num
         first_hit_row = -1
         visible = []
-        for row, n in enumerate(self._row_names):
-            matched = sp.sat_name_match(norm[n], keys)
+        visible_rids = []
+        for row, rid in enumerate(self._order):
+            matched = sp.sat_name_match(self._all_norm[rid], keys)
             if not matched and by_num:
-                matched = sp.sat_number_match(norm_num[n], keys)
+                matched = sp.sat_number_match(self._all_norm_num[rid], keys)
             lw.setRowHidden(row, not matched)
             if matched:
-                visible.append(n)
+                visible.append(self._all_names[rid])
+                visible_rids.append(rid)
                 if first_hit_row < 0:
                     first_hit_row = row
         self._visible = visible
+        self._visible_rids = visible_rids
         # 把第一个匹配项滚到视口顶部，避免视口停在已隐藏区域
         if first_hit_row >= 0:
-            lw.scrollToItem(self.items[self._row_names[first_hit_row]],
+            lw.scrollToItem(self._item_of[self._order[first_hit_row]],
                             QAbstractItemView.PositionAtTop)
         else:
             lw.scrollToTop()
         lw.setUpdatesEnabled(True)
-        total = len(self.items)
+        total = len(self._order)
         n_hit = len(visible)
         if not self._keys:
             self._count_base = f'共 {total} 颗'
@@ -433,26 +568,27 @@ class SatelliteSelectDialog(QDialog):
         （未搜索）时调用，因此重排后所有项均设为可见。
         """
         lw = self.list_widget
-        sel = [n for n in self._row_names
-               if self.items[n].checkState() == Qt.CheckState.Checked]
-        unsel = [n for n in self._row_names
-                 if self.items[n].checkState() != Qt.CheckState.Checked]
+        sel = [rid for rid in self._order
+               if self._item_of[rid].checkState() == Qt.CheckState.Checked]
+        unsel = [rid for rid in self._order
+                 if self._item_of[rid].checkState() != Qt.CheckState.Checked]
         new_order = sel + unsel
-        if new_order == self._row_names:
+        if new_order == self._order:
             return  # 顺序未变，避免无谓重排/闪烁
         self._reordering = True
         lw.setUpdatesEnabled(False)
-        # 从尾部取出全部 item（每次 O(1)，整体 O(N)）；item 对象仍被 self.items 引用，
+        # 从尾部取出全部 item（每次 O(1)，整体 O(N)）；item 对象仍被 _item_of 引用，
         # 不会被回收。再按新顺序从 0 追加式插回（插到末尾同为 O(1)），整体保持线性，
         # 避免卫星数量达数千颗时 takeItem(0) 的 O(N²) 卡顿。
         while lw.count():
             lw.takeItem(lw.count() - 1)
-        for i, n in enumerate(new_order):
-            lw.insertItem(i, self.items[n])
+        for i, rid in enumerate(new_order):
+            lw.insertItem(i, self._item_of[rid])
             lw.setRowHidden(i, False)  # 未搜索时全部可见
         lw.setUpdatesEnabled(True)
         self._reordering = False
-        self._row_names = new_order
+        self._order = new_order
+        self._row_names = [self._all_names[rid] for rid in new_order]
 
     def _on_item_changed(self, item):
         # 仅在未搜索时，勾选状态变化后把已选卫星重新置顶（搜索结果不打乱顺序）
@@ -472,8 +608,8 @@ class SatelliteSelectDialog(QDialog):
         """
         self._bulk = True
         try:
-            for n in self._visible_names():
-                self.items[n].setCheckState(state)
+            for rid in self._visible_rids:
+                self._item_of[rid].setCheckState(state)
         finally:
             self._bulk = False
         if not self._keys:
@@ -488,7 +624,7 @@ class SatelliteSelectDialog(QDialog):
 
     def get_selected(self):
         """返回勾选卫星的内部键：有编号表时为 NORAD 编号，否则为卫星名。"""
-        return {self._key_of[n] for n, item in self.items.items()
+        return {self._all_keys[rid] for rid, item in enumerate(self._item_of)
                 if item.checkState() == Qt.CheckState.Checked}
 
     def accept(self):
@@ -512,8 +648,8 @@ class SatelliteSelectDialog(QDialog):
 
 
 class DictEditorDialog(QDialog):
-    """通用「键值文本文件」编辑器，用于维护 sat_radio_dict.txt（卫星转发器）
-    与 tqsl_dict.txt（TQSL/LoTW 名称映射）。
+    """通用「键值文本文件」编辑器，用于维护 sat_radio_dict.txt（卫星转发器）、
+    tqsl_dict.txt（TQSL/LoTW 名称映射）与 sat_name_dict.txt（卫星名称映射）。
 
     列定义：
       - columns[0] 为键（key，卫星名）；
@@ -525,18 +661,26 @@ class DictEditorDialog(QDialog):
     编号还原成名称，保存时再把名称解析回编号。解析不出编号的条目（卫星已退役、
     名称对不上、自定义名称）按原文保存，绝不丢数据。
 
-    本对话框是这两个文件唯一的编辑入口（不再提供用记事本打开的方式）。
+    卫星名称映射表（number_key=True）是例外：它本身就是「编号=名称」，键列直接
+    显示并编辑卫星编号，不再把编号换成卫星名（否则会与值列互相循环）。
+
+    对话框内表格是主要编辑入口；同时保留「使用记事本编辑」按钮，点击后用系统
+    记事本打开原文件（与「标记点管理」一致），关闭本对话框。
     """
 
-    def __init__(self, parent, title, path, columns, value_delimiter=','):
+    def __init__(self, parent, title, path, columns, value_delimiter=',',
+                 number_key=False, header=None, size=(640, 480)):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(640, 480)
+        self.resize(*size)
         self._path = path
         self._columns = list(columns)
         self._delim = value_delimiter
+        self._number_key = bool(number_key)
+        self._header = header
         self._comments = []
         self._rows = []  # 每行: (key, [value, ...])；key 为界面上的卫星名
+        self._in_render = False
 
         lay = QVBoxLayout(self)
         hint = QLabel(
@@ -561,30 +705,151 @@ class DictEditorDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)   # 支持 Shift 连选
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.table.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
-        tle_names = _load_local_tle_names()
+        # 末列自动吃掉剩余宽度，表格横向撑满窗口（其余列仍按内容自适应）
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        tle_names = [] if self._number_key else _load_local_tle_names()
         if tle_names:
             self.table.setItemDelegateForColumn(
                 0, SatelliteNameDelegate(tle_names, self.table))
+        # 每列上方一个筛选搜索框（WPS 筛选风格）：按列子串匹配，多列同时满足才显示。
+        # 不用布局管理这些输入框，而是按表格列的实际几何位置手动摆放：末列会随窗口
+        # 拉伸（stretchLastSection），若用固定宽度参与布局，会把窗口最小宽度反过来
+        # 越撑越大。
+        self._filter_bar = QWidget()
+        self._filter_bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._filters = []
+        for col_name in self._columns:
+            edit = QLineEdit(self._filter_bar)
+            # 列名以「卫星」开头时省略该前缀，避免窄列（如 100px 的编号列）提示语被截断
+            short_name = col_name
+            if short_name.startswith('卫星') and len(short_name) >= 4:
+                short_name = short_name[2:]
+            edit.setPlaceholderText('搜索%s…' % short_name)
+            edit.setClearButtonEnabled(True)
+            edit.textChanged.connect(self._apply_filters)
+            self._filters.append(edit)
+        self._filter_bar.setFixedHeight(max(
+            [e.sizeHint().height() for e in self._filters] or [24]))
+        lay.addWidget(self._filter_bar)
         lay.addWidget(self.table, 1)   # 拉伸因子 1：表格纵列填满窗口
 
         btn_row = QHBoxLayout()
         add_btn = QPushButton('添加')
         del_btn = QPushButton('删除选中')
+        edit_btn = QPushButton('使用记事本编辑')
         save_btn = QPushButton('保存')
         close_btn = QPushButton('关闭')
         add_btn.clicked.connect(self._add_row)
         del_btn.clicked.connect(self._del_row)
+        edit_btn.clicked.connect(self._open_text)
         save_btn.clicked.connect(self._save)
         close_btn.clicked.connect(self.reject)
         btn_row.addWidget(add_btn)
         btn_row.addWidget(del_btn)
+        btn_row.addWidget(edit_btn)
         btn_row.addStretch(1)
         btn_row.addWidget(save_btn)
         btn_row.addWidget(close_btn)
         lay.addLayout(btn_row)
 
         self._load()
+        # 初始渲染完成后才监听：之后增删行/改单元格都会按内容重新适配列宽
+        self.table.itemChanged.connect(self._on_item_changed)
+        self.table.horizontalHeader().sectionResized.connect(
+            self._sync_filter_widths)
+        self.table.horizontalHeader().geometriesChanged.connect(
+            self._sync_filter_widths)
+        self.table.horizontalScrollBar().valueChanged.connect(
+            self._sync_filter_widths)
+        self.table.installEventFilter(self)
+
+    # ---- 列筛选框 ----
+    def eventFilter(self, obj, event):
+        if obj is self.table and event.type() in (
+                QEvent.Type.Resize, QEvent.Type.Show):
+            self._sync_filter_widths()
+        return super().eventFilter(obj, event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_filter_widths()
+
+    def _sync_filter_widths(self, *_):
+        """让上方筛选框与表格各列对齐（宽度随列宽/窗口缩放变化）。"""
+        if not getattr(self, '_filters', None):
+            return
+        try:
+            vp = self.table.viewport()
+            origin = vp.mapTo(self, vp.rect().topLeft())
+            x = self._filter_bar.mapFrom(self, origin).x()
+            x -= self.table.horizontalScrollBar().value()
+            h = self._filter_bar.height()
+            for i, edit in enumerate(self._filters):
+                w = self.table.columnWidth(i)
+                edit.setGeometry(x, 0, max(1, w), h)
+                edit.setVisible(w > 0 and (x + w > 0) and x < self._filter_bar.width())
+                x += w
+        except Exception:
+            pass
+
+    @staticmethod
+    def _norm_filter_text(text):
+        return unicodedata.normalize('NFKC', str(text or '')).casefold()
+
+    def _apply_filters(self, *_):
+        """按各列筛选框过滤显示（隐藏不匹配行；不删数据，保存仍含全部行）。"""
+        filters = getattr(self, '_filters', None)
+        if not filters or not hasattr(self, 'table'):
+            return
+        needles = []
+        for edit in filters:
+            raw = edit.text().strip()
+            needles.append(self._norm_filter_text(raw) if raw else None)
+        table = self.table
+        table.setUpdatesEnabled(False)
+        try:
+            for row in range(table.rowCount()):
+                show = True
+                for col, needle in enumerate(needles):
+                    if needle is None:
+                        continue
+                    item = table.item(row, col)
+                    hay = self._norm_filter_text(item.text() if item else '')
+                    if needle not in hay:
+                        show = False
+                        break
+                table.setRowHidden(row, not show)
+        finally:
+            table.setUpdatesEnabled(True)
+
+    def _clear_filters(self):
+        for edit in self._filters:
+            edit.blockSignals(True)
+            edit.clear()
+            edit.blockSignals(False)
+
+    def _open_text(self):
+        """用系统记事本打开原文件（与「标记点管理」一致），随后关闭本对话框。"""
+        header = '\n'.join(self._comments).strip('\n')
+        if not header:
+            header = self._header
+        if not header:
+            if self._delim is not None:
+                header = ('# 卫星转发器表\n'
+                          '# 格式：卫星编号(NORAD ID)=下行频率,上行频率,模式\n'
+                          '# 例如：27607=436.795,145.850,FM')
+            else:
+                header = ('# TQSL / LoTW 卫星名称映射表\n'
+                          '# 格式：卫星编号(NORAD ID)=TQSL认可名\n'
+                          '# 例如：25544=ARISS')
+        sp.open_text_config(self._path, header)
+        self.reject()
+
+    def _on_item_changed(self, *_):
+        if not self._in_render:
+            autofit_table_columns(self.table, min_width=100)
+            self._apply_filters()
 
     # ---- 读取 ----
     def _load(self):
@@ -606,8 +871,12 @@ class DictEditorDialog(QDialog):
                 key = key.strip()
                 if not key:
                     continue
-                # 文件里存的是编号 → 按当前星历显示成卫星名（查不到则原样显示编号）
-                key = sp.sat_display_name(key)
+                # 名称映射表：键本身就是卫星编号，原样显示；其余表按当前星历
+                # 把编号显示成卫星名（查不到则原样显示编号）
+                if self._number_key:
+                    key = sp.norad_key(key) or key
+                else:
+                    key = sp.sat_display_name(key)
                 rest = rest.strip()
                 if self._delim is not None:
                     vals = [x.strip() for x in rest.split(self._delim)]
@@ -623,14 +892,23 @@ class DictEditorDialog(QDialog):
         self._render()
 
     def _render(self):
-        self.table.setRowCount(len(self._rows))
-        for i, (key, vals) in enumerate(self._rows):
-            self.table.setItem(i, 0, QTableWidgetItem(key))
-            for j, v in enumerate(vals):
-                self.table.setItem(i, j + 1, QTableWidgetItem(v))
+        self._in_render = True
+        try:
+            self.table.setRowCount(len(self._rows))
+            for i, (key, vals) in enumerate(self._rows):
+                self.table.setItem(i, 0, QTableWidgetItem(key))
+                for j, v in enumerate(vals):
+                    self.table.setItem(i, j + 1, QTableWidgetItem(v))
+        finally:
+            self._in_render = False
+        autofit_table_columns(self.table, min_width=100)
+        self._apply_filters()
+        self._sync_filter_widths()
 
     # ---- 编辑 ----
     def _add_row(self):
+        # 新增行若被当前筛选条件隐藏就无法编辑，先清空筛选框
+        self._clear_filters()
         self._rows.append(('', [''] * (len(self._columns) - 1)))
         self._render()
         self.table.scrollToBottom()
@@ -675,6 +953,9 @@ class DictEditorDialog(QDialog):
         out_rows = []
         unresolved = 0
         for key, vals in self._rows:
+            if self._number_key:
+                out_rows.append((sp.norad_key(key) or key, vals))
+                continue
             num = sp.sat_number_of(key)
             if num:
                 out_rows.append((num, vals))
@@ -686,6 +967,8 @@ class DictEditorDialog(QDialog):
             with open(self._path, 'w', encoding='utf-8') as f:
                 if self._comments:
                     f.write('\n'.join(self._comments).rstrip('\n') + '\n')
+                elif self._header:
+                    f.write(self._header.rstrip('\n') + '\n')
                 else:
                     if self._delim is not None:
                         f.write('# 卫星转发器数据（格式：卫星编号=下行频率,上行频率,模式）\n'
@@ -803,7 +1086,7 @@ class TleFetchWorker(bg_thread.BgThread):
                 progress=self.progress.emit,
                 progress_pct=self.progress_pct.emit,
                 cancel=lambda: self.cancel_requested)
-            sats = sp.parse_tle_text(text)
+            sats = sp.apply_sat_name_map(sp.parse_tle_text(text))
             self.fetched.emit(sats)
         except sp.TleFetchCanceled:
             # 用户取消：不发错误，仅通知界面已取消
@@ -816,7 +1099,7 @@ class TleFetchWorker(bg_thread.BgThread):
             # 下载失败，回退到本地缓存
             try:
                 text = sp.fetch_amateur_tle(cache_path=TLE_CACHE, force=False)
-                sats = sp.parse_tle_text(text)
+                sats = sp.apply_sat_name_map(sp.parse_tle_text(text))
                 self.warning.emit(f'下载失败，使用本地缓存（{len(sats)} 颗）：{e}')
                 self.fetched.emit(sats)
             except Exception as e2:
@@ -882,6 +1165,10 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
 #         '编辑 TQSL/LoTW 卫星名称映射。\n'
 #         '第一列填卫星名即可（可从本地星历搜索补全），保存时自动转成\n'
 #         '卫星编号(NORAD ID)写入文件；下次打开按当前星历显示回卫星名。')
+    edit_name_btn = QPushButton('编辑卫星名称映射')
+#     edit_name_btn.setToolTip(
+#         '编辑卫星显示名映射（编号=名称）。下载星历后自动按星历生成，\n'
+#         '改过的名称在后续刷新星历时不会被覆盖，可用来给卫星起更好认的名字。')
     import_tle_btn = QPushButton('导入星历数据')
 #     import_tle_btn.setToolTip(
 #         '从 tle / txt / csv 文件导入卫星星历数据（TLE 或 Celestrak OMM CSV 格式，\n'
@@ -910,6 +1197,7 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
     tool_top.addSpacing(12)
     tool_top.addWidget(edit_radio_btn)
     tool_top.addWidget(edit_tqsl_btn)
+    tool_top.addWidget(edit_name_btn)
     tool_top.addWidget(import_tle_btn)
     tool_top.addSpacing(10)
     tool_top.addWidget(mutual_btn)
@@ -1407,8 +1695,8 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
             QMessageBox.information(win, '暂无卫星', '请先刷新星历。')
             return
         names = [n for (n, s) in sats]
-        # 卫星名 → NORAD 编号，供选择窗口的「使用卫星编号搜索」使用
-        satnums = sp.satellite_number_map(sats)
+        # 每行 NORAD 编号按顺序对齐（重名卫星各有各的编号，不能按名称做字典）
+        satnums = sp.satellite_number_list(sats)
         # 「清除所有选择」后直接重建一个全新的选择窗口（而非在原窗口逐项重置，
         # 数千颗时后者会因反复重排/刷新而明显卡顿）。循环直到用户确定或取消为止。
         while True:
@@ -1445,7 +1733,7 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
         except Exception as e:
             QMessageBox.warning(win, '读取失败', '无法读取文件：%s' % e)
             return
-        imported = sp.parse_tle_text(text)
+        imported = sp.apply_sat_name_map(sp.parse_tle_text(text))
         if not imported:
             QMessageBox.warning(win, '导入失败', '未从文件中解析到有效的 TLE 数据。')
             return
@@ -1453,6 +1741,14 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
         sats = merged
         # 写回星历缓存：导入的数据在重启后依然存在（依然只按编号更新，不动其它卫星）
         sp.write_tle_cache(sats, TLE_CACHE)
+        # 名称映射随星历同步更新（只补新编号，已改过的名称保留）
+        try:
+            if (os.path.abspath(TLE_CACHE)
+                    == os.path.abspath(sp.app_path('file/amateur.tle'))):
+                sp.update_sat_name_dict_from_sats(sats)
+                sats = sp.apply_sat_name_map(sats)
+        except Exception:
+            pass
         msg = ('已导入 %d 颗卫星：更新 %d 颗、新增 %d 颗，当前共 %d 颗。'
                % (len(imported), n_updated, n_added, len(sats)))
         # 需求：导入不自动选择。保持用户原有勾选不变，新导入的卫星需自行勾选。
@@ -1476,6 +1772,19 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
             ['卫星显示名', 'LoTW 认可名'], value_delimiter=None)
         if dlg.exec() == QDialog.Accepted and sats:
             run_prediction()
+
+    def edit_name_dict():
+        """编辑卫星名称映射（编号=显示名）；与星历自动生成的表同一文件。"""
+        nonlocal sats
+        dlg = DictEditorDialog(
+            win, '编辑卫星名称映射', sp.SAT_NAME_DICT_PATH,
+            ['卫星编号', '卫星名称'], value_delimiter=None,
+            number_key=True, header=sp.SAT_NAME_DICT_HEADER,
+            size=(900, 640))
+        if dlg.exec() == QDialog.Accepted and sats:
+            sats = sp.apply_sat_name_map(sats)
+            run_prediction()
+            _push_sats_to_map()
 
     def open_mutual():
         """从卫星过境预测窗口内打开双站通联预测（入口统一收归此处）。"""
@@ -1677,6 +1986,7 @@ def main(parent_window, quick_log_callback=None, title='卫星过境'):
     import_tle_btn.clicked.connect(import_tle)
     edit_radio_btn.clicked.connect(edit_radio_dict)
     edit_tqsl_btn.clicked.connect(edit_tqsl_dict)
+    edit_name_btn.clicked.connect(edit_name_dict)
     mutual_btn.clicked.connect(open_mutual)
     map_btn.clicked.connect(open_map)
     sky_btn.clicked.connect(open_sky_toolbar)

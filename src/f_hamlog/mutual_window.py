@@ -654,8 +654,8 @@ def main(parent_window, quick_log_callback=None, on_selection_change=None):
             QMessageBox.information(win, '暂无卫星', '请先刷新星历。')
             return
         names = [n for (n, s) in sats]
-        # 卫星名 → NORAD 编号，供选择窗口的「使用卫星编号搜索」使用
-        satnums = sp.satellite_number_map(sats)
+        # 每行 NORAD 编号按顺序对齐（重名卫星各有各的编号，不能按名称做字典）
+        satnums = sp.satellite_number_list(sats)
         # 「清除所有选择」后直接重建一个全新的选择窗口（而非在原窗口逐项重置，
         # 数千颗时后者会因反复重排/刷新而明显卡顿）。循环直到用户确定或取消为止。
         while True:

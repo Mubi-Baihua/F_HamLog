@@ -63,6 +63,8 @@ TRANSLATIONS = {
     '查看对方QRZ主页': 'Open QRZ page',
     '编辑TQSL映射': 'Edit TQSL mapping',
     '编辑转发器': 'Edit transponder',
+    '编辑卫星名称映射': 'Edit satellite names',
+    '卫星编号': 'NORAD ID',
     '观测站设置': 'Station setup',
     '选择卫星…': 'Select satellites…',
     '取消下载': 'Cancel download',

@@ -1,6 +1,6 @@
 # TQSL / LoTW 卫星名称映射表
 # 格式：卫星编号(NORAD ID)=TQSL认可名
-# 例如：ISS (ZARYA)=ISS
+# 例如：25544=ARISS
 25544=ARISS
 27607=SO-50
 61781=AO-123

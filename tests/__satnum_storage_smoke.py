@@ -165,7 +165,7 @@ check(len(dedlg.findChildren(sw.QPushButton)) > 0, '对话框可用')
 
 import PySide6.QtWidgets as _qtw
 buttons = {b.text(): b for b in dedlg.findChildren(_qtw.QPushButton)}
-check('使用记事本编辑' not in buttons, '已移除「使用记事本编辑」按钮')
+check('使用记事本编辑' in buttons, '保留「使用记事本编辑」按钮（与标记点管理一致）')
 buttons['保存'].click()
 app.processEvents()
 
@@ -282,12 +282,17 @@ check(dup_txt == ['27607=3,4,FM'],
 # 注释里的字段说明同步更正（键已是编号、只有注释是旧口径）
 hdr_path = os.path.join(TMP, 'hdr.txt')
 with open(hdr_path, 'w', encoding='utf-8') as f:
-    f.write('# 格式：卫星名=下行频率,上行频率,模式\n27607=1,2,FM\n')
+    f.write('# 格式：卫星名=下行频率,上行频率,模式\n'
+            '# 例如：SO-50=436.795,145.850,FM\n'
+            '27607=1,2,FM\n')
 sp.SAT_RADIO_DICT_PATH = hdr_path
 r_hdr = sp.migrate_legacy_sat_data()
 check(r_hdr['radio'] == 0, '键已是编号时不重复计数')
-check('格式：卫星编号(NORAD ID)=' in sp._read_text(hdr_path),
+hdr_txt = sp._read_text(hdr_path)
+check('格式：卫星编号(NORAD ID)=' in hdr_txt,
       '注释里的「格式：卫星名=」更正为编号口径')
+check('# 例如：27607=436.795,145.850,FM' in hdr_txt,
+      '示例行的键同步改为编号（不再与格式说明矛盾）：%r' % hdr_txt)
 check(sp.migrate_legacy_sat_data()['radio'] == 0, '注释更正同样幂等')
 
 # 没有星历时静默返回，不改任何文件

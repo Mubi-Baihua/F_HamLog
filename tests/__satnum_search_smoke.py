@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-"""冒烟：「使用卫星编号搜索」复选框（默认关闭）+ 全角输入。
+"""冒烟：「使用卫星编号搜索」复选框（默认开启）+ 全角输入。
 
 覆盖：
-  1. 默认关闭 —— 搜索框只按卫星名匹配，输入编号 61781 无命中；
-  2. 勾选开关（**不改搜索词**）即重新过滤 —— 命中 ASRTU-1 (RS64S/BJ2CR)；
-  3. 勾选开关不削减原有的名称搜索能力（asrtu / rs64s 仍命中）；
+  1. 默认开启 —— 直接按编号 61781 命中 ASRTU-1，提示语含「或编号」；
+  2. 取消勾选（**不改搜索词**）即重新过滤 —— 编号不再命中，提示语复原；
+  3. 编号搜索不削减原有的名称搜索能力（asrtu / rs64s 仍命中）；
   4. 编号归一化：061781 与 61781 等价，6178 前缀模糊命中；
   5. 提示语随开关切换；
   6. 不传编号表（satnums=None）时旧的两参/三参调用方式照常可用；
   7. **全角输入**（中文输入法「全角」模式）等价于半角：ＡＳＲＴＵ－１ / ６１７８１。
 """
+import os
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
 from PySide6.QtWidgets import QApplication
@@ -49,25 +50,31 @@ def visible():
     return [dlg._row_names[r] for r in range(lw.count()) if not lw.isRowHidden(r)]
 
 
-# 1. 默认关闭 + 按编号搜不到
+# 1. 默认开启 + 按编号直接命中
 print('1) 默认状态')
-check(not dlg.by_number_chk.isChecked(), '开关默认关闭')
-check(dlg.search_edit.placeholderText() == '搜索卫星名…',
-      '默认提示语为「搜索卫星名…」，实际=%r' % dlg.search_edit.placeholderText())
+check(dlg.by_number_chk.isChecked(), '开关默认开启')
+check(dlg.search_edit.placeholderText() == '搜索卫星名或编号…',
+      '默认提示语为「搜索卫星名或编号…」，实际=%r' % dlg.search_edit.placeholderText())
 dlg.search_edit.setText('61781')
 vis = visible()
-print('     未勾选搜 61781 -> 命中 %d 颗 | %s' % (len(vis), dlg.count_label.text()))
-check(vis == [], '未勾选开关时，编号 61781 不应命中任何卫星')
-check('匹配 0' in dlg.count_label.text(), '未勾选时计数应显示「匹配 0」')
+print('     默认开启搜 61781 -> 命中 %d 颗 | %s' % (len(vis), dlg.count_label.text()))
+check(vis == [TARGET], '默认开启时，编号 61781 应直接命中 %s' % TARGET)
+check('匹配 1' in dlg.count_label.text(), '默认开启时计数应显示「匹配 1」')
 
-# 2. 勾选开关（搜索词保持不变）应立即重新过滤
-print('2) 勾选开关后（不动搜索词）')
-dlg.by_number_chk.setChecked(True)
+# 2. 取消勾选（搜索词保持不变）应立即重新过滤
+print('2) 取消勾选后（不动搜索词）')
+dlg.by_number_chk.setChecked(False)
 vis = visible()
-print('     已勾选搜 61781 -> %s | %s' % (vis, dlg.count_label.text()))
-check(vis == [TARGET], '勾选后应精确命中 %s' % TARGET)
+print('     未勾选搜 61781 -> 命中 %d 颗 | %s' % (len(vis), dlg.count_label.text()))
+check(vis == [], '取消勾选后，编号 61781 不应命中任何卫星')
+check('匹配 0' in dlg.count_label.text(), '取消勾选时计数应显示「匹配 0」')
+check(dlg.search_edit.placeholderText() == '搜索卫星名…',
+      '取消勾选后提示语应变为「搜索卫星名…」，实际=%r'
+      % dlg.search_edit.placeholderText())
+dlg.by_number_chk.setChecked(True)
+check(visible() == [TARGET], '重新勾选后立即恢复命中 %s' % TARGET)
 check(dlg.search_edit.placeholderText() == '搜索卫星名或编号…',
-      '勾选后提示语应变为「搜索卫星名或编号…」，实际=%r'
+      '重新勾选后提示语应变为「搜索卫星名或编号…」，实际=%r'
       % dlg.search_edit.placeholderText())
 
 # 3. 名称搜索不受影响

@@ -49,7 +49,8 @@ from f_hamlog import theme
 from f_hamlog import i18n
 # 复用卫星过境预测窗口的设置读写（单向依赖：satellite_window 只在函数内部
 # 延迟 import 本模块，因此这里的顶层 import 不会造成循环导入）
-from f_hamlog.satellite_window import _load_settings, _save_settings
+from f_hamlog.satellite_window import (
+    _load_settings, _save_settings, autofit_table_columns)
 
 WORLD_LAND_PATH = sp.app_path('file/world_land.json')
 
@@ -1147,6 +1148,7 @@ class MarkerManageDialog(QDialog):
         self.resize(640, 480)
         self._rows = []
         self._syncing_coordinates = False
+        self._in_render = False
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel(
@@ -1162,9 +1164,9 @@ class MarkerManageDialog(QDialog):
         # 选一个单元格而不是整行（与其它记录窗口一致）
         self.table.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)   # 支持 Shift 连选
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.table.cellChanged.connect(self._sync_coordinates)
+        self.table.cellChanged.connect(self._on_cell_changed)
         layout.addWidget(self.table, 1)
 
         # 按钮行（与 TQSL / 转发器一致的表格 + 按钮布局）
@@ -1192,6 +1194,13 @@ class MarkerManageDialog(QDialog):
     def _open_text(self):
         open_map_markers_text()
         self.reject()
+
+    def _on_cell_changed(self, row, column):
+        """单元格改动：先同步网格/经纬度，再按新内容适配列宽。"""
+        if self._in_render or self._syncing_coordinates:
+            return
+        self._sync_coordinates(row, column)
+        autofit_table_columns(self.table)
 
     def _sync_coordinates(self, row, column):
         """标记点编辑完成后自动在网格与十进制坐标之间同步。"""
@@ -1262,14 +1271,19 @@ class MarkerManageDialog(QDialog):
         self._render()
 
     def _render(self):
-        self.table.setRowCount(len(self._rows))
-        for i, row in enumerate(self._rows):
-            name, grid, lat, lon, color = row
-            self.table.setItem(i, 0, QTableWidgetItem(str(name)))
-            self.table.setItem(i, 1, QTableWidgetItem(str(grid)))
-            self.table.setItem(i, 2, QTableWidgetItem(f'{lat}'))
-            self.table.setItem(i, 3, QTableWidgetItem(f'{lon}'))
-            self.table.setItem(i, 4, QTableWidgetItem(str(color)))
+        self._in_render = True
+        try:
+            self.table.setRowCount(len(self._rows))
+            for i, row in enumerate(self._rows):
+                name, grid, lat, lon, color = row
+                self.table.setItem(i, 0, QTableWidgetItem(str(name)))
+                self.table.setItem(i, 1, QTableWidgetItem(str(grid)))
+                self.table.setItem(i, 2, QTableWidgetItem(f'{lat}'))
+                self.table.setItem(i, 3, QTableWidgetItem(f'{lon}'))
+                self.table.setItem(i, 4, QTableWidgetItem(str(color)))
+        finally:
+            self._in_render = False
+        autofit_table_columns(self.table)
 
     def _add_row(self):
         self._rows.append((f'标记点 {len(self._rows) + 1}', '', 0.0, 0.0, ''))
