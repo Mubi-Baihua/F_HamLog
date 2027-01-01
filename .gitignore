@@ -7,6 +7,9 @@
 # IDE
 .vs/
 
+# WorkBuddy 项目数据（本地记忆/配置，不入库）
+.workbuddy/
+
 # 构建产物（体积大，不入库）
 main.dist/
 F HamLog 2.1/F HamLog 2.1 setup.exe

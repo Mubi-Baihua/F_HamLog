@@ -311,6 +311,46 @@ EXTRA_COL_WIDTH = 90
 CUSTOM_COL_WIDTH = 110
 
 
+def fit_window_width_to_table(window, table, height=None):
+    """按表格实际列宽推算窗口宽度，保证整张表能完整显示（不出现横向滚动条）。
+
+    宽度 = 各列列宽之和 + 行号列 + 表格边框 + 可能出现的竖向滚动条 + 布局左右边距；
+    同时不低于窗口自身最小宽度（菜单/按钮/提示不被挤掉），上限为当前屏幕可用宽度
+    （表格本身比屏幕还宽时只能保留横向滚动条，交给用户拖列宽或最大化）。
+    高度不参与推算：传入 ``height`` 时用该值，否则保持窗口当前高度。
+    """
+    if window is None or table is None:
+        return
+    try:
+        cw = window.centralWidget()
+        lay = cw.layout() if cw is not None else None
+        if lay is not None:
+            lay.activate()
+        need = 0
+        for c in range(table.columnCount()):
+            need += table.columnWidth(c)
+        vh = table.verticalHeader()
+        # 未 show 时子控件 isVisible() 恒为 False，要用 isHidden() 判断是否显式隐藏
+        if not vh.isHidden():
+            need += max(0, vh.sizeHint().width())
+        need += table.frameWidth() * 2
+        if table.verticalScrollBarPolicy() != Qt.ScrollBarAlwaysOff:
+            need += table.style().pixelMetric(QStyle.PM_ScrollBarExtent, None, table)
+        min_w = window.minimumSizeHint().width()
+        if lay is not None:
+            m = lay.contentsMargins()
+            need += m.left() + m.right()
+        if cw is not None:
+            min_w = max(min_w, cw.minimumSizeHint().width())
+        need = max(need, min_w)
+        scr = window.screen() or QApplication.primaryScreen()
+        if scr is not None:
+            need = min(need, scr.availableGeometry().width())
+        window.resize(need, window.height() if height is None else height)
+    except Exception:
+        pass
+
+
 def normalize_field_meta(meta=None):
     """把 field_meta 规范成 ``{键: {'required'?: bool, 'main'?: bool}}``。
 
@@ -3040,7 +3080,6 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             return
         save_path = complete_project_suffix(save_path, sel)
     print(save_path)
-    window.resize(1350, 700)
     if _rc() is not None:
         # 断并多人日志后恢复用的本地标题（而非多人日志标题本身）
         window._local_title = 'F HamLog 2'
@@ -3713,8 +3752,6 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
             return
 
         research_window = QMainWindow()
-        # 宽度 1300 → 1350：为新增的「定位到此条」列留出空间
-        research_window.resize(1380, 600)
         research_window.setWindowTitle(f"搜索结果：{edit.text().strip()}")
         central = QWidget()
         research_window.setCentralWidget(central)
@@ -3904,13 +3941,7 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         _exp_sel_fhl.triggered.connect(_export_search_fhl)
         _exp_sel_menu.addAction(_exp_sel_fhl)
 
-        # 顶部提示栏（已取消 全选 / 全不选 按钮）
-        top_row = QHBoxLayout()
-        hint = QLabel('勾选下方记录，选择结果会自动同步到主页面的选择框（Ctrl+A 全选 / Ctrl+I 反选 / Ctrl+D 取消选择）')
-        hint.setStyleSheet(theme.hint_css())
-        top_row.addWidget(hint)
-        top_row.addStretch(1)
-        lay.addLayout(top_row)
+        # 搜索结果表（不再显示顶部灰色提示条）
 
         # 新增"选择"列（列0），其余列整体右移一列；复用统一表格定义（委托绘制，支持上万行）
         # search_checkboxes 在下方填表时按行号预分配（[(row, orig_index), ...]）
@@ -4084,6 +4115,8 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
 
         table_r.cellDoubleClicked.connect(_search_double_click)
 
+        # 宽度按搜索结果表的列宽推算（含「定位到此条」列），高度沿用旧默认 600
+        fit_window_width_to_table(research_window, table_r, height=600)
         research_window.show()
 
     def find_replace():
@@ -5117,6 +5150,8 @@ def main(window, filee='', save_path='', key_=None, quick_poject=False, recovere
         'custom_fields_window': lambda: custom_fields_window,
     }
 
+    # 窗口宽度按主表列宽推算（列数/列宽变了也能完整显示），高度沿用旧默认 700
+    fit_window_width_to_table(window, table, height=700)
     window.show()
 
 
